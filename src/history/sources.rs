@@ -49,9 +49,12 @@ struct Fingerprint {
 #[derive(Default)]
 pub(super) struct Loader {
     files: HashMap<PathBuf, (Fingerprint, Option<Conversation>)>,
+    last_good: HashMap<Agent, Vec<Conversation>>,
+    issues: Vec<String>,
 }
 impl Loader {
     pub fn load(&mut self, roots: &Roots) -> Snapshot {
+        self.issues.clear();
         let mut snapshot = Snapshot::default();
         for (agent, result) in [
             (Agent::Codex, self.codex(&roots.codex)),
@@ -59,20 +62,37 @@ impl Loader {
             (Agent::Claude, self.claude(&roots.claude)),
         ] {
             match result {
-                Ok(mut rows) => snapshot.conversations.append(&mut rows),
-                Err(error) => snapshot
-                    .warnings
-                    .push(format!("{}: {error:#}", agent.label())),
+                Ok(rows) => {
+                    self.last_good.insert(agent, rows.clone());
+                    snapshot.conversations.extend(rows);
+                }
+                Err(error) => {
+                    let cached = self.last_good.get(&agent);
+                    snapshot.warnings.push(format!(
+                        "{}: {error:#}{}",
+                        agent.label(),
+                        if cached.is_some() {
+                            " (mostrando ultima lectura valida)"
+                        } else {
+                            ""
+                        }
+                    ));
+                    if let Some(rows) = cached {
+                        snapshot.conversations.extend(rows.iter().cloned());
+                    }
+                }
             }
         }
+        snapshot.warnings.append(&mut self.issues);
         snapshot.conversations.sort_by(|a, b| {
             b.updated_ms
                 .cmp(&a.updated_ms)
                 .then_with(|| a.id.cmp(&b.id))
         });
+        let mut seen = HashSet::new();
         snapshot
             .conversations
-            .dedup_by(|a, b| a.agent == b.agent && a.id == b.id);
+            .retain(|c| seen.insert((c.agent, c.id.clone())));
         snapshot
     }
     fn codex(&mut self, root: &Path) -> Result<Vec<Conversation>> {
@@ -186,11 +206,19 @@ impl Loader {
             match self.file(&path, agent) {
                 Ok(Some(row)) => rows.push(row),
                 Ok(None) => {}
-                Err(_) => unreadable += 1,
+                Err(_) => {
+                    unreadable += 1;
+                    if let Some((_, Some(previous))) = self.files.get(&path) {
+                        rows.push(previous.clone());
+                    }
+                }
             }
         }
         if rows.is_empty() && unreadable > 0 {
             anyhow::bail!("Could not read {unreadable} conversation files");
+        }
+        if unreadable > 0 {
+            self.issues.push(format!("{}: {unreadable} archivos no se pudieron actualizar; se conservan los registros anteriores disponibles", agent.label()));
         }
         Ok(rows)
     }
@@ -206,6 +234,11 @@ impl Loader {
             return Ok(row.clone());
         }
         let row = parse_file(path, agent, &metadata)?;
+        // A file being rewritten may temporarily contain no complete messages.
+        // Do not replace a valid cache entry with that intermediate state.
+        if row.is_none() && self.files.get(path).is_some_and(|(_, row)| row.is_some()) {
+            anyhow::bail!("Conversation has no complete records yet");
+        }
         self.files
             .insert(path.to_owned(), (fingerprint, row.clone()));
         Ok(row)
@@ -675,6 +708,58 @@ mod tests {
         assert_eq!(rows.len(), 1);
         assert!(!rows[0].archived);
         assert_eq!(rows[0].models, ["provider/actual-model"]);
+    }
+
+    #[test]
+    fn transient_database_failure_preserves_history_then_recovers() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state_5.sqlite");
+        let create = || {
+            let db = Connection::open(&path).unwrap();
+            db.execute_batch("CREATE TABLE threads(id TEXT,title TEXT,cwd TEXT,updated_at INTEGER,rollout_path TEXT); INSERT INTO threads VALUES('chat-1','Chat','/',1,'missing');").unwrap();
+        };
+        create();
+        let roots = Roots {
+            codex: dir.path().into(),
+            claude: dir.path().join("missing"),
+            opencode: dir.path().join("missing"),
+        };
+        let mut loader = Loader::default();
+        let original = loader.load(&roots).conversations;
+        assert_eq!(original.len(), 1);
+        fs::write(&path, b"broken sqlite").unwrap();
+        let failed = loader.load(&roots);
+        assert_eq!(failed.conversations, original);
+        assert_eq!(failed.warnings.len(), 1);
+        fs::remove_file(&path).unwrap();
+        create();
+        let db = Connection::open(&path).unwrap();
+        db.execute("DELETE FROM threads", []).unwrap();
+        drop(db);
+        let recovered = loader.load(&roots);
+        assert!(recovered.warnings.is_empty());
+        assert!(recovered.conversations.is_empty());
+    }
+
+    #[test]
+    fn temporarily_incomplete_jsonl_keeps_cached_entry_and_warns() {
+        let dir = tempfile::tempdir().unwrap();
+        let projects = dir.path().join("projects/demo");
+        fs::create_dir_all(&projects).unwrap();
+        let path = projects.join("chat-1.jsonl");
+        fs::write(
+            &path,
+            "{\"type\":\"user\",\"sessionId\":\"chat-1\",\"message\":{\"content\":\"Hello\"}}\n",
+        )
+        .unwrap();
+        let mut loader = Loader::default();
+        let first = loader.claude(dir.path()).unwrap();
+        assert_eq!(first.len(), 1);
+        fs::write(&path, "{\"type\":").unwrap();
+        assert_eq!(loader.claude(dir.path()).unwrap(), first);
+        assert_eq!(loader.issues.len(), 1);
+        fs::remove_file(&path).unwrap();
+        assert!(loader.claude(dir.path()).unwrap().is_empty());
     }
 
     #[test]

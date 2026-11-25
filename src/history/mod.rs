@@ -155,18 +155,40 @@ impl History {
         history
     }
     pub fn refresh(&mut self) {
-        if !self.loading && self.request.try_send(()).is_ok() {
-            self.loading = true;
-            self.last_refresh = Instant::now();
+        if !self.loading {
+            match self.request.try_send(()) {
+                Ok(()) => {
+                    self.loading = true;
+                    self.last_refresh = Instant::now();
+                }
+                Err(mpsc::TrySendError::Disconnected(_)) => self.worker_stopped(),
+                Err(mpsc::TrySendError::Full(_)) => {}
+            }
         }
     }
     pub fn poll(&mut self) {
-        while let Ok(snapshot) = self.results.try_recv() {
-            self.snapshot = snapshot;
-            self.loading = false;
+        loop {
+            match self.results.try_recv() {
+                Ok(snapshot) => {
+                    self.snapshot = snapshot;
+                    self.loading = false;
+                }
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    self.worker_stopped();
+                    return;
+                }
+                Err(mpsc::TryRecvError::Empty) => break,
+            }
         }
         if self.open && !self.loading && self.last_refresh.elapsed() > Duration::from_secs(30) {
             self.refresh();
+        }
+    }
+    fn worker_stopped(&mut self) {
+        self.loading = false;
+        let warning = "La lectura del historial se detuvo. Reabri la aplicacion para reintentar.";
+        if !self.snapshot.warnings.iter().any(|w| w == warning) {
+            self.snapshot.warnings.push(warning.into());
         }
     }
     pub fn show(&mut self, ctx: &eframe::egui::Context) -> Option<Conversation> {
