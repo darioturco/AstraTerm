@@ -26,28 +26,35 @@ impl Tab {
     }
 
     fn start(id: u64, spec: TabSpec, settings: &Settings, ctx: &egui::Context) -> Self {
+        Self::try_start(id, spec.clone(), settings, ctx).unwrap_or_else(|error| {
+            let mut tab = Self::dormant(id, spec);
+            tab.error = Some(format!("Could not start program: {error:#}"));
+            tab
+        })
+    }
+
+    fn try_start(
+        id: u64,
+        spec: TabSpec,
+        settings: &Settings,
+        ctx: &egui::Context,
+    ) -> anyhow::Result<Self> {
         let wake = ctx.clone();
-        let result = spec.builder().and_then(|command| {
+        let mut terminal = spec.builder().and_then(|command| {
             Terminal::spawn_with_scrollback(command, settings.scrollback, move || {
                 wake.request_repaint()
             })
-        });
-        let (terminal, error) = match result {
-            Ok(mut terminal) => {
-                terminal.parser.callbacks_mut().foreground = settings.foreground;
-                terminal.parser.callbacks_mut().background = settings.background;
-                (Some(terminal), None)
-            }
-            Err(error) => (None, Some(format!("Could not start shell: {error:#}"))),
-        };
-        Self {
+        })?;
+        terminal.parser.callbacks_mut().foreground = settings.foreground;
+        terminal.parser.callbacks_mut().background = settings.background;
+        Ok(Self {
             id,
             spec,
-            terminal,
-            error,
+            terminal: Some(terminal),
+            error: None,
             view: view::State::default(),
             focused: false,
-        }
+        })
     }
     fn running(&self) -> bool {
         self.terminal.as_ref().is_some_and(|t| t.running)
@@ -195,6 +202,41 @@ impl App {
                 history_width: self.history.width.round().clamp(230.0, 550.0) as u16,
             },
         }
+    }
+    fn launch_tab(
+        &mut self,
+        target: Option<u64>,
+        spec: TabSpec,
+        ctx: &egui::Context,
+    ) -> anyhow::Result<()> {
+        let replace = target
+            .map(|id| {
+                self.tabs
+                    .iter()
+                    .position(|t| t.id == id)
+                    .ok_or_else(|| anyhow::anyhow!("The original tab no longer exists"))
+            })
+            .transpose()?;
+        anyhow::ensure!(
+            replace.is_some() || self.tabs.len() < self.settings.max_tabs,
+            "Tab limit reached"
+        );
+        if let Some(index) = replace {
+            anyhow::ensure!(!self.tabs[index].running(), "The tab is still running");
+        }
+        let id = replace.map_or(self.next_id, |index| self.tabs[index].id);
+        // Spawn first: failure keeps the launcher draft and existing layout intact.
+        let tab = Tab::try_start(id, spec, &self.settings, ctx)?;
+        if let Some(index) = replace {
+            self.tabs[index] = tab;
+            self.active = index;
+        } else {
+            self.tabs.push(tab);
+            self.next_id += 1;
+            self.active = self.tabs.len() - 1;
+        }
+        self.focus_terminal = true;
+        Ok(())
     }
     fn save_session(&mut self, force: bool) -> bool {
         let snapshot = self.snapshot();
@@ -683,33 +725,8 @@ impl eframe::App for App {
                         .filter(|c| !c.is_control())
                         .take(80)
                         .collect();
-                    let result = draft.builder().and_then(|_| {
-                        anyhow::ensure!(
-                            target.is_some() || self.tabs.len() < self.settings.max_tabs,
-                            "Tab limit reached"
-                        );
-                        Ok(())
-                    });
-                    match result {
-                        Ok(()) => {
-                            if let Some(index) =
-                                target.and_then(|id| self.tabs.iter().position(|t| t.id == id))
-                            {
-                                self.tabs[index] =
-                                    Tab::start(self.tabs[index].id, draft, &self.settings, ctx);
-                                self.active = index;
-                            } else {
-                                self.tabs.push(Tab::start(
-                                    self.next_id,
-                                    draft,
-                                    &self.settings,
-                                    ctx,
-                                ));
-                                self.next_id += 1;
-                                self.active = self.tabs.len() - 1;
-                            }
-                            self.focus_terminal = true;
-                        }
+                    match self.launch_tab(target, draft.clone(), ctx) {
+                        Ok(()) => {}
                         Err(e) => {
                             self.launch_error = format!("{e:#}");
                             self.launcher = Some((target, draft));

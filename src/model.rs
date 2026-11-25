@@ -22,6 +22,19 @@ pub fn default_shell() -> String {
     }
 }
 
+/// Resolve the Windows npm shims used by Codex/OpenCode consistently for
+/// both fresh conversations and resume. Arguments are fixed CLI flags and IDs.
+pub fn agent_command(program: &str, args: Vec<String>) -> Vec<String> {
+    #[cfg(windows)]
+    if matches!(program, "codex" | "opencode") {
+        return [default_shell(), "/D".into(), "/C".into(), program.into()]
+            .into_iter()
+            .chain(args)
+            .collect();
+    }
+    std::iter::once(program.to_owned()).chain(args).collect()
+}
+
 impl TabSpec {
     pub fn for_session(&self) -> Self {
         let mut saved = self.clone();

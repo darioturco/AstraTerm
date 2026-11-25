@@ -24,6 +24,13 @@ impl Agent {
             Self::OpenCode => "OpenCode",
         }
     }
+    pub fn program(self) -> &'static str {
+        match self {
+            Self::Codex => "codex",
+            Self::Claude => "claude",
+            Self::OpenCode => "opencode",
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -47,27 +54,12 @@ impl Conversation {
             .clone()
             .ok_or_else(|| anyhow::anyhow!("This conversation has no recorded directory"))?;
         ensure!(cwd.is_absolute(), "The saved directory is not absolute");
-        let (program, args) = match self.agent {
-            Agent::Codex => ("codex", vec!["resume".to_owned(), self.id.clone()]),
-            Agent::Claude => ("claude", vec!["--resume".to_owned(), self.id.clone()]),
-            Agent::OpenCode => ("opencode", vec!["--session".to_owned(), self.id.clone()]),
+        let args = match self.agent {
+            Agent::Codex => vec!["resume".to_owned(), self.id.clone()],
+            Agent::Claude => vec!["--resume".to_owned(), self.id.clone()],
+            Agent::OpenCode => vec!["--session".to_owned(), self.id.clone()],
         };
-        #[cfg(windows)]
-        let command = if self.agent == Agent::Claude {
-            std::iter::once(program.to_owned()).chain(args).collect()
-        } else {
-            [
-                crate::model::default_shell(),
-                "/D".into(),
-                "/C".into(),
-                program.into(),
-            ]
-            .into_iter()
-            .chain(args)
-            .collect()
-        };
-        #[cfg(not(windows))]
-        let command = std::iter::once(program.to_owned()).chain(args).collect();
+        let command = crate::model::agent_command(self.agent.program(), args);
         let mut spec = TabSpec::new(cwd, command);
         spec.title = format!("{}: {}", self.agent.label(), clean(&self.title, 60));
         spec.custom_title = true;

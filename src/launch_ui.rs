@@ -1,4 +1,8 @@
-use crate::{config::Settings, model::TabSpec};
+use crate::{
+    config::Settings,
+    history::Agent,
+    model::{TabSpec, agent_command},
+};
 use eframe::egui;
 pub enum Action {
     Start,
@@ -15,13 +19,12 @@ pub fn show(
         ui.set_width(520.0);ui.heading("Launch in a tab");
         ui.horizontal(|ui| {
             if ui.button("Shell").clicked(){*spec=TabSpec::new(spec.cwd.clone(),settings.shell.clone());}
-            if ui.button("Claude Code").clicked(){*spec=TabSpec::new(spec.cwd.clone(),vec!["claude".into()]);}
-            if ui.button("Codex").clicked(){
-                #[cfg(windows)]
-                let command=vec![crate::model::default_shell(),"/D".into(),"/C".into(),"codex".into()];
-                #[cfg(not(windows))]
-                let command=vec!["codex".into()];
-                *spec=TabSpec::new(spec.cwd.clone(),command);
+            for agent in [Agent::Claude,Agent::Codex,Agent::OpenCode] {
+                if ui.button(agent.label()).clicked(){
+                    *spec=TabSpec::new(spec.cwd.clone(),agent_command(agent.program(),vec![]));
+                    spec.title=agent.label().into();
+                    spec.custom_title=true;
+                }
             }
         });
         ui.label("Title");if ui.text_edit_singleline(&mut spec.title).changed(){spec.custom_title=true;}
@@ -37,7 +40,7 @@ pub fn show(
         ui.label("Agent tabs reopen with this command ready to start; conversation resume is handled by the agent itself.");
         if !error.is_empty(){ui.colored_label(egui::Color32::LIGHT_RED,error);}
         ui.horizontal(|ui| {
-            if ui.button("Start").clicked(){action=Some(Action::Start);}
+            if ui.button("Start").on_hover_text("Ctrl+Enter").clicked() || ui.input(|i|i.modifiers.ctrl && i.key_pressed(egui::Key::Enter)){action=Some(Action::Start);}
             if ui.button("Cancel").clicked() || ui.input(|i|i.key_pressed(egui::Key::Escape)){action=Some(Action::Cancel);}
         });
     });
