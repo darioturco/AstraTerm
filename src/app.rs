@@ -1,5 +1,5 @@
 use crate::{
-    Args, config::Settings, fonts, launch_ui, model::TabSpec, session, settings_ui,
+    Args, config::Settings, fonts, history, launch_ui, model::TabSpec, session, settings_ui,
     terminal::Terminal, view,
 };
 use eframe::egui::{self, Event, Key};
@@ -78,6 +78,7 @@ pub(crate) struct App {
     store: Option<session::Store>,
     last_session: Option<session::Session>,
     last_save: std::time::Instant,
+    history: history::History,
 }
 impl App {
     pub(crate) fn new(cc: &eframe::CreationContext<'_>, args: Args, profile: PathBuf) -> Self {
@@ -176,6 +177,7 @@ impl App {
             store: store.take(),
             last_session,
             last_save: std::time::Instant::now(),
+            history: history::History::new(&cc.egui_ctx),
         }
     }
     fn snapshot(&self) -> session::Session {
@@ -294,6 +296,8 @@ impl App {
                         Some(1)
                     } else if m.ctrl && m.shift && *key == Key::P {
                         Some(4)
+                    } else if m.ctrl && m.shift && *key == Key::H {
+                        Some(5)
                     } else if m.ctrl && *key == Key::Tab {
                         Some(if m.shift { 3 } else { 2 })
                     } else {
@@ -325,6 +329,10 @@ impl App {
                     ));
                     self.launch_error.clear();
                 }
+                5 => {
+                    self.history.open = !self.history.open;
+                    self.focus_terminal = true;
+                }
                 3 => {
                     self.active = (self.active + self.tabs.len() - 1) % self.tabs.len();
                     self.focus_terminal = true;
@@ -352,6 +360,7 @@ impl eframe::App for App {
                 }
             }
         }
+        self.history.poll();
         self.shortcuts(ctx);
         if self.tabs.is_empty() {
             return;
@@ -361,6 +370,14 @@ impl eframe::App for App {
         let mut restart = false;
         egui::TopBottomPanel::top("tabs").show(ctx, |ui| {
             ui.horizontal_wrapped(|ui| {
+                if ui
+                    .selectable_label(self.history.open, "Historial")
+                    .on_hover_text("Mostrar/plegar conversaciones (Ctrl+Shift+H)")
+                    .clicked()
+                {
+                    self.history.open = !self.history.open;
+                    self.focus_terminal = true;
+                }
                 for (index, tab) in self.tabs.iter().enumerate() {
                     let short_title: String = tab.spec.title.chars().take(24).collect();
                     let response = ui.selectable_label(
@@ -475,6 +492,15 @@ impl eframe::App for App {
                 }
             });
         });
+        if let Some(conversation) = self.history.show(ctx) {
+            match conversation.resume_spec() {
+                Ok(spec) => {
+                    self.launcher = Some((None, spec));
+                    self.launch_error.clear();
+                }
+                Err(error) => self.notice = format!("No se puede reabrir: {error:#}"),
+            }
+        }
         egui::CentralPanel::default()
             .frame(
                 egui::Frame::NONE

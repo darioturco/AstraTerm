@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 mod config;
 mod fonts;
+mod history;
 mod input;
 mod launch_ui;
 mod session;

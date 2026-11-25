@@ -16,6 +16,9 @@ directories = "6"
 tempfile = "3"
 ttf-parser = "0.25"
 unicode-normalization = "0.1"
+serde_json = "1"
+rusqlite = { version = "0.37", features = ["bundled"] }
+time = { version = "0.3", features = ["parsing", "formatting"] }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_System_JobObjects", "Win32_System_Threading"] }
