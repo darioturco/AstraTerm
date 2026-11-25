@@ -5,6 +5,8 @@ use std::path::PathBuf;
 #[serde(deny_unknown_fields)]
 pub struct TabSpec {
     pub title: String,
+    #[serde(default)]
+    pub custom_title: bool,
     pub cwd: PathBuf,
     pub command: Vec<String>,
 }
@@ -53,6 +55,7 @@ impl TabSpec {
             .into_owned();
         Self {
             title,
+            custom_title: false,
             cwd,
             command,
         }

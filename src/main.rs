@@ -8,6 +8,7 @@ use clap::Parser;
 use config::Settings;
 use std::path::PathBuf;
 mod model;
+mod mouse;
 mod terminal;
 mod view;
 use eframe::egui::{self, Event, Key};
@@ -31,6 +32,8 @@ struct Tab {
     spec: TabSpec,
     terminal: Option<Terminal>,
     error: Option<String>,
+    view: view::State,
+    focused: bool,
 }
 impl Tab {
     fn dormant(id: u64, spec: TabSpec) -> Self {
@@ -39,6 +42,8 @@ impl Tab {
             spec,
             terminal: None,
             error: None,
+            view: view::State::default(),
+            focused: false,
         }
     }
 
@@ -62,6 +67,8 @@ impl Tab {
             spec,
             terminal,
             error,
+            view: view::State::default(),
+            focused: false,
         }
     }
     fn running(&self) -> bool {
@@ -323,6 +330,9 @@ impl eframe::App for App {
         for tab in &mut self.tabs {
             if let Some(terminal) = &mut tab.terminal {
                 terminal.poll();
+                if !tab.spec.custom_title && !terminal.parser.callbacks().title.is_empty() {
+                    tab.spec.title = terminal.parser.callbacks().title.clone();
+                }
             }
         }
         self.shortcuts(ctx);
@@ -420,7 +430,7 @@ impl eframe::App for App {
                 if ui.button("Copy screen").clicked()
                     && let Some(t) = &self.tabs[self.active].terminal
                 {
-                    ctx.copy_text(t.parser.screen().contents());
+                    ctx.copy_text(self.tabs[self.active].view.copy_text(t.parser.screen()));
                 }
             });
         });
@@ -455,6 +465,7 @@ impl eframe::App for App {
                             self.closing.is_none()
                                 && self.rename.is_none()
                                 && self.settings_draft.is_none(),
+                            &mut tab.view,
                         )
                     });
                     self.focus_terminal = false;
@@ -499,6 +510,7 @@ impl eframe::App for App {
                 if ui.button("Save").clicked() || ui.input(|i| i.key_pressed(Key::Enter)) {
                     if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) {
                         tab.spec.title = title.chars().take(80).collect();
+                        tab.spec.custom_title = true;
                     }
                     done = true;
                     self.focus_terminal = true;
@@ -554,6 +566,25 @@ impl eframe::App for App {
                     self.settings_draft = Some(draft);
                 }
                 None => self.settings_draft = Some(draft),
+            }
+        }
+        let focused = ctx.input(|i| i.focused)
+            && self.closing.is_none()
+            && self.rename.is_none()
+            && self.settings_draft.is_none();
+        for (index, tab) in self.tabs.iter_mut().enumerate() {
+            let next = focused && index == self.active;
+            if tab.focused != next {
+                if let Some(t) = &mut tab.terminal
+                    && t.parser.callbacks().focus_reporting
+                {
+                    t.send(if next {
+                        b"\x1b[I".to_vec()
+                    } else {
+                        b"\x1b[O".to_vec()
+                    });
+                }
+                tab.focused = next;
             }
         }
         if !self.allow_close {
