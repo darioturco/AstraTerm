@@ -41,6 +41,14 @@ impl Terminal {
     ) -> Result<Self> {
         command.env("TERM", "xterm-256color");
         command.env("COLORTERM", "truecolor");
+        // AgentTerm is an interactive color terminal, even when launched by a
+        // noninteractive parent that exports NO_COLOR=1 / TERM=dumb.
+        command.env_remove("NO_COLOR");
+        command.env("CLICOLOR", "1");
+        if command.get_env("FORCE_COLOR") == Some(std::ffi::OsStr::new("0")) {
+            command.env_remove("FORCE_COLOR");
+        }
+        command.env("TERM_PROGRAM", "AgentTerm");
         let pair = native_pty_system().openpty(PtySize {
             rows: 24,
             cols: 80,
@@ -340,6 +348,44 @@ impl Drop for Terminal {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn inherited_no_color_does_not_disable_pty_colors() {
+        #[cfg(windows)]
+        let mut command = CommandBuilder::new("powershell.exe");
+        #[cfg(windows)]
+        command.args(["-NoLogo","-NoProfile","-Command","if(Test-Path Env:NO_COLOR){[Console]::Write('COLOR_DISABLED')}else{[Console]::Write([char]27+'[31mCOLOR_ENABLED'+[char]27+'[0m')}"]);
+        #[cfg(not(windows))]
+        let mut command = CommandBuilder::new("/bin/sh");
+        #[cfg(not(windows))]
+        command.args(["-c", "if [ -n \"${NO_COLOR+x}\" ]; then printf COLOR_DISABLED; else printf '\033[31mCOLOR_ENABLED\033[0m'; fi"]);
+        command.env("NO_COLOR", "1");
+        let mut terminal = Terminal::spawn(command, || {}).unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            terminal.poll();
+            if terminal
+                .parser
+                .screen()
+                .contents()
+                .contains("COLOR_ENABLED")
+            {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "Color disabled: {}",
+                terminal.parser.screen().contents()
+            );
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let screen = terminal.parser.screen();
+        assert!((0..24).any(|r| (0..80).any(|c| {
+            screen
+                .cell(r, c)
+                .is_some_and(|c| c.contents() == "C" && c.fgcolor() != vt100::Color::Default)
+        })));
+    }
 
     #[test]
     fn cursor_query_can_be_split_across_reads() {
