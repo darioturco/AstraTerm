@@ -761,3 +761,65 @@ impl eframe::App for App {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn failed_launch_limits_and_stale_targets_preserve_existing_layout() {
+        let ctx = egui::Context::default();
+        let dir = tempfile::tempdir().unwrap();
+        let missing = TabSpec::new(
+            dir.path().into(),
+            vec![
+                dir.path()
+                    .join("missing-program-123.exe")
+                    .display()
+                    .to_string(),
+            ],
+        );
+        let original = TabSpec::new(dir.path().into(), vec!["original-saved-program".into()]);
+        let mut app = App {
+            tabs: vec![Tab::dormant(1, original.clone())],
+            active: 0,
+            next_id: 2,
+            focus_terminal: false,
+            closing: None,
+            allow_close: false,
+            save_failed: false,
+            discard_session: false,
+            rename: None,
+            notice: String::new(),
+            settings: Settings::default(),
+            config_path: dir.path().join("config.toml"),
+            settings_draft: None,
+            settings_error: String::new(),
+            launcher: None,
+            launch_error: String::new(),
+            store: None,
+            last_session: None,
+            last_save: std::time::Instant::now(),
+            history: history::History::with_roots(
+                &ctx,
+                history::Roots {
+                    codex: dir.path().join("codex"),
+                    claude: dir.path().join("claude"),
+                    opencode: dir.path().join("opencode"),
+                },
+            ),
+        };
+        for target in [None, Some(1), Some(999)] {
+            assert!(app.launch_tab(target, missing.clone(), &ctx).is_err());
+            assert_eq!(app.tabs.len(), 1);
+            assert_eq!(app.tabs[0].spec, original);
+            assert_eq!(app.active, 0);
+            assert_eq!(app.next_id, 2);
+            assert!(!app.focus_terminal);
+        }
+        app.settings.max_tabs = 1;
+        let error = app.launch_tab(None, missing, &ctx).unwrap_err();
+        assert_eq!(error.to_string(), "Tab limit reached");
+        assert_eq!(app.tabs[0].spec, original);
+    }
+}

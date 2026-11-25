@@ -122,7 +122,7 @@ impl History {
     pub fn new(ctx: &eframe::egui::Context) -> Self {
         Self::with_roots(ctx, Roots::discover())
     }
-    fn with_roots(ctx: &eframe::egui::Context, roots: Roots) -> Self {
+    pub(crate) fn with_roots(ctx: &eframe::egui::Context, roots: Roots) -> Self {
         let (request, requests) = mpsc::sync_channel(1);
         let (send, results) = mpsc::sync_channel(1);
         let ctx = ctx.clone();
@@ -225,6 +225,7 @@ mod tests {
             })
             .collect();
         history.focus_search = true;
+        history.width = 410.0;
         let key = |key| Event::Key {
             key,
             physical_key: None,
@@ -251,6 +252,13 @@ mod tests {
             result
         };
         frame(&mut history, vec![]);
+        for _ in 0..20 {
+            frame(&mut history, vec![]);
+        }
+        assert_eq!(
+            history.width, 410.0,
+            "Search controls must not expand the panel on each frame"
+        );
         frame(&mut history, vec![Event::Text("needle".into())]);
         assert_eq!(history.query, "needle");
         frame(&mut history, vec![key(Key::ArrowDown)]);

@@ -40,7 +40,8 @@ pub(super) fn show(history: &mut History, ctx: &egui::Context) -> Option<Convers
             let search = ui.horizontal(|ui| {
                 let response = ui.add(egui::TextEdit::singleline(&mut history.query)
                     .id_salt("history_search").hint_text("Buscar (Ctrl+Shift+F)").char_limit(200)
-                    .desired_width((ui.available_width() - 24.0).max(80.0)));
+                    // TextEdit's desired width excludes its own horizontal margins.
+                    .desired_width((ui.available_width() - 40.0).max(80.0)));
                 if std::mem::take(&mut history.focus_search) { response.request_focus(); }
                 reset_selection |= response.changed();
                 if ui.small_button("x").on_hover_text("Limpiar busqueda").clicked() {
