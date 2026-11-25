@@ -2,6 +2,7 @@
 mod config;
 mod fonts;
 mod input;
+mod launch_ui;
 mod session;
 mod settings_ui;
 use clap::Parser;
@@ -96,6 +97,8 @@ struct App {
     config_path: PathBuf,
     settings_draft: Option<Settings>,
     settings_error: String,
+    launcher: Option<(Option<u64>, TabSpec)>,
+    launch_error: String,
     store: Option<session::Store>,
     last_session: Option<session::Session>,
     last_save: std::time::Instant,
@@ -192,6 +195,8 @@ impl App {
             config_path,
             settings_draft: None,
             settings_error: String::new(),
+            launcher: None,
+            launch_error: String::new(),
             store: store.take(),
             last_session,
             last_save: std::time::Instant::now(),
@@ -289,7 +294,11 @@ impl App {
         }
     }
     fn shortcuts(&mut self, ctx: &egui::Context) {
-        if self.closing.is_some() || self.rename.is_some() || self.settings_draft.is_some() {
+        if self.closing.is_some()
+            || self.rename.is_some()
+            || self.settings_draft.is_some()
+            || self.launcher.is_some()
+        {
             return;
         }
         let mut actions = Vec::new();
@@ -307,6 +316,8 @@ impl App {
                         Some(0)
                     } else if (m.ctrl && m.shift || m.mac_cmd) && *key == Key::W {
                         Some(1)
+                    } else if m.ctrl && m.shift && *key == Key::P {
+                        Some(4)
                     } else if m.ctrl && *key == Key::Tab {
                         Some(if m.shift { 3 } else { 2 })
                     } else {
@@ -327,6 +338,16 @@ impl App {
                 2 => {
                     self.active = (self.active + 1) % self.tabs.len();
                     self.focus_terminal = true;
+                }
+                4 => {
+                    self.launcher = Some((
+                        None,
+                        TabSpec::new(
+                            self.tabs[self.active].spec.cwd.clone(),
+                            self.settings.shell.clone(),
+                        ),
+                    ));
+                    self.launch_error.clear();
                 }
                 3 => {
                     self.active = (self.active + self.tabs.len() - 1) % self.tabs.len();
@@ -402,6 +423,20 @@ impl eframe::App for App {
                     }
                     ui.separator();
                 }
+                if ui
+                    .button("Launch...")
+                    .on_hover_text("Choose a shell or agent (Ctrl+Shift+P)")
+                    .clicked()
+                {
+                    self.launcher = Some((
+                        None,
+                        TabSpec::new(
+                            self.tabs[self.active].spec.cwd.clone(),
+                            self.settings.shell.clone(),
+                        ),
+                    ));
+                    self.launch_error.clear();
+                }
                 if ui.button("Settings").clicked() {
                     self.settings_draft = Some(self.settings.clone());
                     self.settings_error.clear();
@@ -451,6 +486,7 @@ impl eframe::App for App {
                     && let Some(t) = &self.tabs[self.active].terminal
                 {
                     ctx.copy_text(self.tabs[self.active].view.copy_text(t.parser.screen()));
+                    self.focus_terminal = true;
                 }
             });
         });
@@ -484,7 +520,7 @@ impl eframe::App for App {
                             &self.settings,
                             self.closing.is_none()
                                 && self.rename.is_none()
-                                && self.settings_draft.is_none(),
+                                && self.settings_draft.is_none() && self.launcher.is_none(),
                             &mut tab.view,
                         )
                     });
@@ -602,10 +638,62 @@ impl eframe::App for App {
                 None => self.settings_draft = Some(draft),
             }
         }
+        if let Some((target, mut draft)) = self.launcher.take() {
+            match launch_ui::show(ctx, &mut draft, &self.settings, &self.launch_error) {
+                Some(launch_ui::Action::Cancel) => self.focus_terminal = true,
+                Some(launch_ui::Action::Start) => {
+                    if !draft.cwd.is_absolute()
+                        && let Ok(cwd) = std::env::current_dir()
+                    {
+                        draft.cwd = cwd.join(&draft.cwd);
+                    }
+                    draft.title = draft
+                        .title
+                        .chars()
+                        .filter(|c| !c.is_control())
+                        .take(80)
+                        .collect();
+                    let result = draft.builder().and_then(|_| {
+                        anyhow::ensure!(
+                            target.is_some() || self.tabs.len() < self.settings.max_tabs,
+                            "Tab limit reached"
+                        );
+                        Ok(())
+                    });
+                    match result {
+                        Ok(()) => {
+                            if let Some(index) =
+                                target.and_then(|id| self.tabs.iter().position(|t| t.id == id))
+                            {
+                                self.tabs[index] =
+                                    Tab::start(self.tabs[index].id, draft, &self.settings, ctx);
+                                self.active = index;
+                            } else {
+                                self.tabs.push(Tab::start(
+                                    self.next_id,
+                                    draft,
+                                    &self.settings,
+                                    ctx,
+                                ));
+                                self.next_id += 1;
+                                self.active = self.tabs.len() - 1;
+                            }
+                            self.focus_terminal = true;
+                        }
+                        Err(e) => {
+                            self.launch_error = format!("{e:#}");
+                            self.launcher = Some((target, draft));
+                        }
+                    }
+                }
+                None => self.launcher = Some((target, draft)),
+            }
+        }
         let focused = ctx.input(|i| i.focused)
             && self.closing.is_none()
             && self.rename.is_none()
-            && self.settings_draft.is_none();
+            && self.settings_draft.is_none()
+            && self.launcher.is_none();
         for (index, tab) in self.tabs.iter_mut().enumerate() {
             let next = focused && index == self.active;
             if tab.focused != next {
