@@ -1,5 +1,6 @@
 use anyhow::Result;
 use portable_pty::{Child, CommandBuilder, MasterPty, PtySize, native_pty_system};
+use std::collections::VecDeque;
 use std::io::{Read, Write};
 use std::sync::mpsc::{self, Receiver, SyncSender};
 
@@ -17,11 +18,23 @@ pub struct Terminal {
     input: Option<SyncSender<Vec<u8>>>,
     output: Receiver<Output>,
     size: (u16, u16),
+    pending_input: VecDeque<Vec<u8>>,
+    pending_bytes: usize,
+    pub generation: u64,
+    pub running: bool,
 }
 
 impl Terminal {
     pub fn spawn(
+        command: CommandBuilder,
+        wake: impl Fn() + Send + Clone + 'static,
+    ) -> Result<Self> {
+        Self::spawn_with_scrollback(command, 2000, wake)
+    }
+
+    pub fn spawn_with_scrollback(
         mut command: CommandBuilder,
+        scrollback: usize,
         wake: impl Fn() + Send + Clone + 'static,
     ) -> Result<Self> {
         command.env("TERM", "xterm-256color");
@@ -69,22 +82,34 @@ impl Terminal {
             }
         });
         Ok(Self {
-            parser: vt100::Parser::new_with_callbacks(24, 80, 10_000, Replies::default()),
+            parser: vt100::Parser::new_with_callbacks(
+                24,
+                80,
+                scrollback.min(5000),
+                Replies::default(),
+            ),
             status: "Running".into(),
             master: Some(pair.master),
             child: Some(child),
             input: Some(input),
             output,
             size: (24, 80),
+            pending_input: VecDeque::new(),
+            pending_bytes: 0,
+            generation: 0,
+            running: true,
         })
     }
 
     pub fn poll(&mut self) {
+        self.flush_input();
+        let started = std::time::Instant::now();
         // Limit work per frame so continuous output cannot freeze the window.
-        for _ in 0..64 {
+        for _ in 0..16 {
             match self.output.try_recv() {
                 Ok(Output::Bytes(bytes)) => {
                     self.parser.process(&bytes);
+                    self.generation = self.generation.wrapping_add(1);
                     for reply in std::mem::take(&mut self.parser.callbacks_mut().pending) {
                         self.send(reply);
                     }
@@ -92,6 +117,7 @@ impl Terminal {
                 Ok(Output::Closed) => {
                     self.status = "Shell closed".into();
                     self.input = None;
+                    self.running = false;
                 }
                 Ok(Output::Error(e)) => {
                     self.status = format!("PTY: {e}");
@@ -99,24 +125,53 @@ impl Terminal {
                 }
                 Err(_) => break,
             }
+            if started.elapsed() > std::time::Duration::from_millis(2) {
+                break;
+            }
         }
         if let Some(child) = &mut self.child
             && let Ok(Some(status)) = child.try_wait()
         {
             self.status = format!("Exited: {status}");
             self.input = None;
+            self.running = false;
+        }
+        if self.input.is_none() {
+            self.pending_input.clear();
+            self.pending_bytes = 0;
         }
     }
 
     pub fn send(&mut self, bytes: Vec<u8>) {
-        if let Some(input) = &self.input {
+        if self.input.is_none() {
+            return;
+        }
+        if bytes.len() + self.pending_bytes > 4 * 1024 * 1024 {
+            self.status = "Input exceeds 4 MiB queue; paste was not sent".into();
+            return;
+        }
+        self.pending_bytes += bytes.len();
+        self.pending_input
+            .extend(bytes.chunks(8192).map(<[u8]>::to_vec));
+        self.flush_input();
+    }
+
+    fn flush_input(&mut self) {
+        let Some(input) = &self.input else {
+            return;
+        };
+        while let Some(bytes) = self.pending_input.pop_front() {
+            let length = bytes.len();
             match input.try_send(bytes) {
-                Ok(()) => {}
-                Err(mpsc::TrySendError::Full(_)) => {
-                    self.status = "Input queue full; input was not sent".into()
+                Ok(()) => self.pending_bytes -= length,
+                Err(mpsc::TrySendError::Full(bytes)) => {
+                    self.pending_input.push_front(bytes);
+                    break;
                 }
                 Err(mpsc::TrySendError::Disconnected(_)) => {
-                    self.status = "Shell input closed".into()
+                    self.pending_bytes -= length;
+                    self.status = "Shell input closed".into();
+                    break;
                 }
             }
         }
@@ -139,15 +194,33 @@ impl Terminal {
             Ok(()) => {
                 self.parser.screen_mut().set_size(rows, cols);
                 self.size = (rows, cols);
+                self.generation = self.generation.wrapping_add(1);
             }
             Err(error) => self.status = format!("Resize: {error}"),
         }
     }
 }
 
-#[derive(Default)]
 pub struct Replies {
     pending: Vec<Vec<u8>>,
+    pub title: String,
+    pub focus_reporting: bool,
+    pub synchronized: bool,
+    pub foreground: [u8; 3],
+    pub background: [u8; 3],
+}
+
+impl Default for Replies {
+    fn default() -> Self {
+        Self {
+            pending: Vec::new(),
+            title: String::new(),
+            focus_reporting: false,
+            synchronized: false,
+            foreground: [220, 223, 230],
+            background: [18, 20, 26],
+        }
+    }
 }
 
 impl vt100::Callbacks for Replies {
@@ -159,20 +232,70 @@ impl vt100::Callbacks for Replies {
         params: &[&[u16]],
         c: char,
     ) {
-        if i1.is_some() || i2.is_some() {
+        let first = params.first().and_then(|p| p.first()).copied().unwrap_or(0);
+        if i1 == Some(b'?') && i2.is_none() && matches!(c, 'h' | 'l') {
+            for p in params {
+                match p.first() {
+                    Some(1004) => self.focus_reporting = c == 'h',
+                    Some(2026) => self.synchronized = c == 'h',
+                    _ => {}
+                }
+            }
             return;
         }
-        let first = params.first().and_then(|p| p.first()).copied().unwrap_or(0);
-        let reply = match (c, first) {
-            ('n', 5) => b"\x1b[0n".to_vec(),
-            ('n', 6) => {
+        if i1 == Some(b'?') && i2 == Some(b'$') && c == 'p' {
+            let enabled = match first {
+                1004 => Some(self.focus_reporting),
+                2026 => Some(self.synchronized),
+                2004 => Some(screen.bracketed_paste()),
+                1 => Some(screen.application_cursor()),
+                25 => Some(!screen.hide_cursor()),
+                1049 => Some(screen.alternate_screen()),
+                _ => None,
+            };
+            let status = enabled.map_or(0, |enabled| if enabled { 1 } else { 2 });
+            self.pending
+                .push(format!("\x1b[?{first};{status}$y").into_bytes());
+            return;
+        }
+        let reply = match (i1, i2, c, first) {
+            (None, None, 'n', 5) => b"\x1b[0n".to_vec(),
+            (None, None, 'n', 6) => {
                 let (r, c) = screen.cursor_position();
                 format!("\x1b[{};{}R", r + 1, c + 1).into_bytes()
             }
-            ('c', 0) => b"\x1b[?1;2c".to_vec(),
+            (None, None, 'c', 0) => b"\x1b[?1;2c".to_vec(),
+            (Some(b'>'), None, 'c', 0) => b"\x1b[>0;1;0c".to_vec(),
+            (None, None, 't', 18) => {
+                let (r, c) = screen.size();
+                format!("\x1b[8;{r};{c}t").into_bytes()
+            }
             _ => return,
         };
         self.pending.push(reply);
+    }
+
+    fn set_window_title(&mut self, _: &mut vt100::Screen, title: &[u8]) {
+        self.title = String::from_utf8_lossy(title)
+            .chars()
+            .filter(|c| !c.is_control())
+            .take(120)
+            .collect();
+    }
+
+    fn unhandled_osc(&mut self, _: &mut vt100::Screen, params: &[&[u8]]) {
+        if let [op @ (b"10" | b"11"), b"?"] = params {
+            let [r, g, b] = if *op == b"10" {
+                self.foreground
+            } else {
+                self.background
+            };
+            let op = String::from_utf8_lossy(op);
+            self.pending.push(
+                format!("\x1b]{op};rgb:{r:02x}{r:02x}/{g:02x}{g:02x}/{b:02x}{b:02x}\x1b\\")
+                    .into_bytes(),
+            );
+        }
     }
 }
 
@@ -205,6 +328,30 @@ mod tests {
         parser.process(b"abc\x1b[6");
         parser.process(b"n");
         assert_eq!(parser.callbacks().pending, vec![b"\x1b[1;4R".to_vec()]);
+    }
+
+    #[test]
+    fn agent_queries_modes_and_titles_are_handled_without_drawing_them() {
+        let mut p = vt100::Parser::new_with_callbacks(30, 100, 0, Replies::default());
+        p.process(
+            b"\x1b[?1004h\x1b[?2026h\x1b[?2026$p\x1b[>c\x1b[18t\x1b]11;?\x07\x1b]2;agent\x07",
+        );
+        assert!(p.callbacks().focus_reporting);
+        assert!(p.callbacks().synchronized);
+        assert_eq!(p.callbacks().title, "agent");
+        assert_eq!(
+            p.callbacks().pending,
+            vec![
+                b"\x1b[?2026;1$y".to_vec(),
+                b"\x1b[>0;1;0c".to_vec(),
+                b"\x1b[8;30;100t".to_vec(),
+                b"\x1b]11;rgb:1212/1414/1a1a\x1b\\".to_vec()
+            ]
+        );
+        p.process(b"\x1b[?2026l\x1b[?9999$p");
+        assert!(!p.callbacks().synchronized);
+        assert_eq!(p.callbacks().pending.last().unwrap(), b"\x1b[?9999;0$y");
+        assert_eq!(p.screen().contents(), "");
     }
 
     #[test]
