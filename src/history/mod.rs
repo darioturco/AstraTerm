@@ -114,6 +114,9 @@ pub struct Snapshot {
 pub struct History {
     pub open: bool,
     pub width: f32,
+    pub focus_search: bool,
+    pub return_to_terminal: bool,
+    pub selected: usize,
     pub query: String,
     pub filter: Option<Agent>,
     pub show_archived: bool,
@@ -144,6 +147,9 @@ impl History {
         let mut history = Self {
             open: true,
             width: 300.0,
+            focus_search: false,
+            return_to_terminal: false,
+            selected: 0,
             query: String::new(),
             filter: None,
             show_archived: false,
@@ -201,6 +207,70 @@ impl History {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn keyboard_search_selects_a_result_and_escape_returns_to_terminal() {
+        use eframe::egui::{self, Event, Key, Modifiers};
+        let ctx = egui::Context::default();
+        let dir = tempfile::tempdir().unwrap();
+        let mut history = History::with_roots(
+            &ctx,
+            Roots {
+                codex: dir.path().join("codex"),
+                claude: dir.path().join("claude"),
+                opencode: dir.path().join("opencode"),
+            },
+        );
+        history.snapshot.conversations = [Agent::Codex, Agent::Claude]
+            .into_iter()
+            .map(|agent| Conversation {
+                agent,
+                id: agent.label().into(),
+                title: "Needle chat".into(),
+                cwd: Some(dir.path().into()),
+                models: vec![],
+                updated_ms: 0,
+                archived: false,
+            })
+            .collect();
+        history.focus_search = true;
+        let key = |key| Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        };
+        let frame = |history: &mut History, events| {
+            let mut result = None;
+            let _ = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1000.0, 650.0),
+                    )),
+                    focused: true,
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    result = history.show(ctx);
+                },
+            );
+            result
+        };
+        frame(&mut history, vec![]);
+        frame(&mut history, vec![Event::Text("needle".into())]);
+        assert_eq!(history.query, "needle");
+        frame(&mut history, vec![key(Key::ArrowDown)]);
+        assert_eq!(history.selected, 1);
+        let chosen = frame(&mut history, vec![key(Key::Enter)]).unwrap();
+        assert_eq!(chosen.agent, Agent::Claude);
+        history.focus_search = true;
+        frame(&mut history, vec![]);
+        frame(&mut history, vec![key(Key::Escape)]);
+        assert!(history.return_to_terminal);
+    }
+
     #[test]
     fn resume_uses_saved_id_and_directory_without_sending_a_prompt() {
         let cwd = std::env::current_dir().unwrap();

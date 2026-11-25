@@ -307,6 +307,8 @@ impl App {
                         Some(4)
                     } else if m.ctrl && m.shift && *key == Key::H {
                         Some(5)
+                    } else if m.ctrl && m.shift && *key == Key::F {
+                        Some(6)
                     } else if m.ctrl && *key == Key::Tab {
                         Some(if m.shift { 3 } else { 2 })
                     } else {
@@ -341,6 +343,11 @@ impl App {
                 5 => {
                     self.history.open = !self.history.open;
                     self.focus_terminal = true;
+                }
+                6 => {
+                    self.history.open = true;
+                    self.history.focus_search = true;
+                    self.focus_terminal = false;
                 }
                 3 => {
                     self.active = (self.active + self.tabs.len() - 1) % self.tabs.len();
@@ -509,6 +516,9 @@ impl eframe::App for App {
                 }
                 Err(error) => self.notice = format!("No se puede reabrir: {error:#}"),
             }
+        }
+        if std::mem::take(&mut self.history.return_to_terminal) {
+            self.focus_terminal = true;
         }
         egui::CentralPanel::default()
             .frame(
@@ -715,7 +725,7 @@ impl eframe::App for App {
             && self.settings_draft.is_none()
             && self.launcher.is_none();
         for (index, tab) in self.tabs.iter_mut().enumerate() {
-            let next = focused && index == self.active;
+            let next = focused && index == self.active && tab.view.has_focus;
             if tab.focused != next {
                 if let Some(t) = &mut tab.terminal
                     && t.parser.callbacks().focus_reporting

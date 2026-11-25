@@ -60,6 +60,7 @@ struct CacheKey {
 }
 #[derive(Default)]
 pub struct State {
+    pub has_focus: bool,
     selection: Option<Selection>,
     selecting: bool,
     mouse_down: Option<u8>,
@@ -109,6 +110,7 @@ pub fn show(
     if enabled && (force_focus || response.clicked() || ctx.memory(|m| m.focused().is_none())) {
         response.request_focus();
     }
+    state.has_focus = enabled && response.has_focus();
     if enabled && response.has_focus() {
         ctx.memory_mut(|m| {
             m.set_focus_lock_filter(
