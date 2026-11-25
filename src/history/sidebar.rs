@@ -18,7 +18,7 @@ pub(super) fn show(history: &mut History, ctx: &egui::Context) -> Option<Convers
         return None;
     }
     let mut selected = None;
-    egui::SidePanel::left("conversation_history").resizable(true).default_width(300.0).width_range(230.0..=550.0).show(ctx,|ui| {
+    let panel = egui::SidePanel::left("conversation_history").resizable(true).default_width(history.width).width_range(230.0..=550.0).show(ctx,|ui| {
         ui.horizontal(|ui| {
             ui.heading("Conversaciones");
             if ui.small_button("<").on_hover_text("Plegar historial (Ctrl+Shift+H)").clicked(){history.open=false;}
@@ -61,5 +61,6 @@ pub(super) fn show(history: &mut History, ctx: &egui::Context) -> Option<Convers
             }
         });
     });
+    history.width = panel.response.rect.width().clamp(230.0, 550.0);
     selected
 }

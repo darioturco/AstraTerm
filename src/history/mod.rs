@@ -113,6 +113,7 @@ pub struct Snapshot {
 /// clicks; reading large histories never runs on the GUI thread.
 pub struct History {
     pub open: bool,
+    pub width: f32,
     pub query: String,
     pub filter: Option<Agent>,
     pub show_archived: bool,
@@ -142,6 +143,7 @@ impl History {
         });
         let mut history = Self {
             open: true,
+            width: 300.0,
             query: String::new(),
             filter: None,
             show_archived: false,

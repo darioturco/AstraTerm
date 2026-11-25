@@ -15,6 +15,23 @@ pub struct Session {
     pub version: u32,
     pub active: usize,
     pub tabs: Vec<TabSpec>,
+    #[serde(default)]
+    pub layout: Layout,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Layout {
+    pub history_open: bool,
+    pub history_width: u16,
+}
+impl Default for Layout {
+    fn default() -> Self {
+        Self {
+            history_open: true,
+            history_width: 300,
+        }
+    }
 }
 impl Session {
     fn validate(&self) -> Result<()> {
@@ -24,6 +41,10 @@ impl Session {
             self.version
         );
         ensure!(self.tabs.len() <= 12, "Session exceeds 12 tabs");
+        ensure!(
+            (230..=550).contains(&self.layout.history_width),
+            "Invalid history panel width"
+        );
         ensure!(
             self.active < self.tabs.len() || self.tabs.is_empty() && self.active == 0,
             "Invalid active tab"
@@ -117,12 +138,31 @@ mod tests {
         Session {
             version: 1,
             active: 0,
+            layout: Layout::default(),
             tabs: vec![TabSpec::new(
                 std::env::current_dir().unwrap(),
                 vec!["does-not-exist".into(), "argument with spaces".into()],
             )],
         }
     }
+    #[test]
+    fn older_sessions_use_default_layout_and_new_layout_roundtrips() {
+        let old: Session = toml::from_str("version = 1\nactive = 0\ntabs = []\n").unwrap();
+        assert_eq!(old.layout, Layout::default());
+        old.validate().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Store::acquire(dir.path()).unwrap();
+        let mut session = sample();
+        session.layout = Layout {
+            history_open: false,
+            history_width: 410,
+        };
+        store.save(&session).unwrap();
+        assert_eq!(store.load().unwrap(), Some(session.clone()));
+        session.layout.history_width = 0;
+        assert!(store.save(&session).is_err());
+    }
+
     #[test]
     fn session_roundtrips_without_spawning_and_locks_profile() {
         let dir = tempfile::tempdir().unwrap();

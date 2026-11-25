@@ -156,6 +156,11 @@ impl App {
         };
         let next_id = tabs.len() as u64 + 1;
         // An unreadable session is never replaced by automatic saving.
+        let mut history = history::History::new(&cc.egui_ctx);
+        if let Some(saved) = &restored {
+            history.open = saved.layout.history_open;
+            history.width = f32::from(saved.layout.history_width);
+        }
         let last_session = if explicit { None } else { restored };
         Self {
             tabs,
@@ -177,7 +182,7 @@ impl App {
             store: store.take(),
             last_session,
             last_save: std::time::Instant::now(),
-            history: history::History::new(&cc.egui_ctx),
+            history,
         }
     }
     fn snapshot(&self) -> session::Session {
@@ -185,6 +190,10 @@ impl App {
             version: 1,
             active: self.active,
             tabs: self.tabs.iter().map(|t| t.spec.for_session()).collect(),
+            layout: session::Layout {
+                history_open: self.history.open,
+                history_width: self.history.width.round().clamp(230.0, 550.0) as u16,
+            },
         }
     }
     fn save_session(&mut self, force: bool) -> bool {
