@@ -1,7 +1,8 @@
 use portable_pty::CommandBuilder;
 use std::path::PathBuf;
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct TabSpec {
     pub title: String,
     pub cwd: PathBuf,
@@ -20,6 +21,27 @@ pub fn default_shell() -> String {
 }
 
 impl TabSpec {
+    pub fn for_session(&self) -> Self {
+        let mut saved = self.clone();
+        // Credential flags must not write their values to the session file.
+        if self.command.iter().any(|arg| {
+            let flag = arg.split('=').next().unwrap_or("").to_ascii_lowercase();
+            flag.starts_with('-')
+                && [
+                    "password",
+                    "token",
+                    "secret",
+                    "api-key",
+                    "api_key",
+                    "authorization",
+                ]
+                .iter()
+                .any(|name| flag.contains(name))
+        }) {
+            saved.command.clear();
+        }
+        saved
+    }
     pub fn new(cwd: PathBuf, mut command: Vec<String>) -> Self {
         if command.is_empty() {
             command.push(default_shell());

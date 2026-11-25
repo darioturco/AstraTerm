@@ -2,6 +2,7 @@
 mod config;
 mod fonts;
 mod input;
+mod session;
 mod settings_ui;
 use clap::Parser;
 use config::Settings;
@@ -32,6 +33,15 @@ struct Tab {
     error: Option<String>,
 }
 impl Tab {
+    fn dormant(id: u64, spec: TabSpec) -> Self {
+        Self {
+            id,
+            spec,
+            terminal: None,
+            error: None,
+        }
+    }
+
     fn start(id: u64, spec: TabSpec, settings: &Settings, ctx: &egui::Context) -> Self {
         let wake = ctx.clone();
         let result = spec.builder().and_then(|command| {
@@ -76,6 +86,9 @@ struct App {
     config_path: PathBuf,
     settings_draft: Option<Settings>,
     settings_error: String,
+    store: Option<session::Store>,
+    last_session: Option<session::Session>,
+    last_save: std::time::Instant,
 }
 impl App {
     fn new(cc: &eframe::CreationContext<'_>, args: Args, profile: PathBuf) -> Self {
@@ -96,20 +109,68 @@ impl App {
                 settings.fallback_fonts.clear();
             }
         }
+        let explicit = args.no_restore || !args.command.is_empty() || args.cwd.is_some();
+        let (mut store, restored) = match session::Store::acquire(&profile) {
+            Ok(mut store) => {
+                let loaded = match store.load() {
+                    Ok(session) => session,
+                    Err(e) => {
+                        notice = format!("Saved session preserved: {e:#}");
+                        None
+                    }
+                };
+                (Some(store), loaded)
+            }
+            Err(e) => {
+                notice = format!("{e:#}");
+                (None, None)
+            }
+        };
+        let initial_cwd = std::env::current_dir().unwrap_or_else(|_| ".".into());
         let cwd = args
             .cwd
-            .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| ".".into()));
+            .map(|p| {
+                if p.is_absolute() {
+                    p
+                } else {
+                    initial_cwd.join(p)
+                }
+            })
+            .unwrap_or(initial_cwd);
         let command = if args.command.is_empty() {
             settings.shell.clone()
         } else {
             args.command
         };
-        let spec = TabSpec::new(cwd, command);
-        let tabs = vec![Tab::start(1, spec, &settings, &cc.egui_ctx)];
+        let (tabs, active) = if !explicit && restored.as_ref().is_some_and(|s| !s.tabs.is_empty()) {
+            let saved = restored.as_ref().unwrap();
+            (
+                saved
+                    .tabs
+                    .iter()
+                    .enumerate()
+                    .map(|(i, spec)| Tab::dormant(i as u64 + 1, spec.clone()))
+                    .collect(),
+                saved.active,
+            )
+        } else {
+            (
+                vec![Tab::start(
+                    1,
+                    TabSpec::new(cwd, command),
+                    &settings,
+                    &cc.egui_ctx,
+                )],
+                0,
+            )
+        };
+        let next_id = tabs.len() as u64 + 1;
+        // An unreadable session is never replaced by automatic saving.
+        let last_session = if explicit { None } else { restored };
         Self {
             tabs,
-            active: 0,
-            next_id: 2,
+            active,
+            next_id,
             focus_terminal: true,
             closing: None,
             allow_close: false,
@@ -119,6 +180,31 @@ impl App {
             config_path,
             settings_draft: None,
             settings_error: String::new(),
+            store: store.take(),
+            last_session,
+            last_save: std::time::Instant::now(),
+        }
+    }
+    fn snapshot(&self) -> session::Session {
+        session::Session {
+            version: 1,
+            active: self.active,
+            tabs: self.tabs.iter().map(|t| t.spec.for_session()).collect(),
+        }
+    }
+    fn save_session(&mut self, force: bool) {
+        let snapshot = self.snapshot();
+        if self.last_session.as_ref() == Some(&snapshot)
+            || !force && self.last_save.elapsed() < std::time::Duration::from_secs(1)
+        {
+            return;
+        }
+        self.last_save = std::time::Instant::now();
+        if let Some(store) = &self.store {
+            match store.save(&snapshot) {
+                Ok(()) => self.last_session = Some(snapshot),
+                Err(e) => self.notice = format!("Session not saved: {e:#}"),
+            }
         }
     }
     fn add_tab(&mut self, ctx: &egui::Context) {
@@ -139,6 +225,7 @@ impl App {
     fn close(&mut self, what: Close, ctx: &egui::Context) {
         match what {
             Close::Window => {
+                self.save_session(true);
                 self.allow_close = true;
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             }
@@ -253,7 +340,13 @@ impl eframe::App for App {
                         format!(
                             "{}{}",
                             tab.spec.title,
-                            if tab.running() { "" } else { " (exited)" }
+                            if tab.running() {
+                                ""
+                            } else if tab.terminal.is_none() && tab.error.is_none() {
+                                " (saved)"
+                            } else {
+                                " (exited)"
+                            }
                         ),
                     );
                     if response.clicked() {
@@ -298,13 +391,32 @@ impl eframe::App for App {
                         .map_or("Not running", |t| &t.status),
                 );
                 if !self.tabs[self.active].running() {
-                    restart = ui.button("Restart").clicked();
+                    restart = ui
+                        .button(if self.tabs[self.active].terminal.is_none() {
+                            "Start"
+                        } else {
+                            "Restart"
+                        })
+                        .clicked();
                 }
                 ui.separator();
                 ui.label(self.tabs[self.active].spec.cwd.display().to_string());
                 if !self.notice.is_empty() {
                     ui.label(&self.notice);
                 }
+                if self.store.as_ref().is_some_and(|s| s.blocked)
+                    && ui.button("Replace unreadable saved session").clicked()
+                {
+                    let snapshot = self.snapshot();
+                    match self.store.as_mut().unwrap().replace_unreadable(&snapshot) {
+                        Ok(()) => {
+                            self.last_session = Some(snapshot);
+                            self.notice = "Saved session replaced".into();
+                        }
+                        Err(e) => self.notice = format!("{e:#}"),
+                    }
+                }
+
                 if ui.button("Copy screen").clicked()
                     && let Some(t) = &self.tabs[self.active].terminal
                 {
@@ -324,7 +436,13 @@ impl eframe::App for App {
             )
             .show(ctx, |ui| {
                 let tab = &mut self.tabs[self.active];
-                if let Some(error) = &tab.error {
+                if tab.terminal.is_none() && tab.error.is_none() {
+                ui.heading("Saved tab");ui.label(tab.spec.cwd.display().to_string());
+                if tab.spec.command.is_empty(){ui.label("Command omitted from session because it contained credential flags. Start opens the configured shell.");}
+                else {ui.monospace(format!("{:?}",tab.spec.command));}
+                ui.label("This command has not been started.");restart |= ui.button("Start saved tab").clicked();
+            }
+            if let Some(error) = &tab.error {
                     ui.colored_label(egui::Color32::LIGHT_RED, error);
                 }
                 if let Some(terminal) = &mut tab.terminal {
@@ -350,7 +468,11 @@ impl eframe::App for App {
         }
         if restart {
             let tab = &self.tabs[self.active];
-            self.tabs[self.active] = Tab::start(tab.id, tab.spec.clone(), &self.settings, ctx);
+            let mut spec = tab.spec.clone();
+            if spec.command.is_empty() {
+                spec.command = self.settings.shell.clone();
+            }
+            self.tabs[self.active] = Tab::start(tab.id, spec, &self.settings, ctx);
             self.focus_terminal = true;
         }
         if let Some(what) = self.closing {
@@ -433,6 +555,9 @@ impl eframe::App for App {
                 }
                 None => self.settings_draft = Some(draft),
             }
+        }
+        if !self.allow_close {
+            self.save_session(false);
         }
     }
 }
