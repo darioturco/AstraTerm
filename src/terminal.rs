@@ -406,6 +406,37 @@ mod tests {
     }
 
     #[test]
+    fn input_backpressure_keeps_every_byte_and_rejects_oversized_paste_atomically() {
+        #[cfg(windows)]
+        let command = CommandBuilder::new("cmd.exe");
+        #[cfg(not(windows))]
+        let command = CommandBuilder::new("/bin/sh");
+        let mut terminal = Terminal::spawn(command, || {}).unwrap();
+        let (tx, rx) = mpsc::sync_channel(1);
+        terminal.input = Some(tx);
+        let payload: Vec<_> = (0..25_000).map(|i| (i % 251) as u8).collect();
+        terminal.send(payload.clone());
+        let mut received = Vec::new();
+        loop {
+            if let Ok(chunk) = rx.try_recv() {
+                received.extend(chunk);
+            }
+            terminal.flush_input();
+            if terminal.pending_input.is_empty() {
+                while let Ok(chunk) = rx.try_recv() {
+                    received.extend(chunk);
+                }
+                break;
+            }
+        }
+        assert_eq!(received, payload);
+        terminal.send(vec![b'x'; 4 * 1024 * 1024 + 1]);
+        assert!(rx.try_recv().is_err());
+        assert_eq!(terminal.pending_bytes, 0);
+        assert!(terminal.status.contains("not sent"));
+    }
+
+    #[test]
     fn three_terminals_keep_output_isolated() {
         let mut terminals: Vec<_> = (0..3)
             .map(|i| {
