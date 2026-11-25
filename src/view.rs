@@ -6,6 +6,7 @@ use std::{
     sync::Arc,
     time::{Duration, Instant},
 };
+use unicode_normalization::UnicodeNormalization;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Selection {
@@ -354,7 +355,7 @@ pub fn show(
                         egui::FontFamily::Monospace
                     };
                     Some(painter.layout_no_wrap(
-                        contents.to_owned(),
+                        contents.nfc().collect(),
                         FontId::new(settings.font_size, style),
                         fg,
                     ))

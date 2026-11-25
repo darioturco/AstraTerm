@@ -18,7 +18,7 @@ pub fn show(
             if ui.button("Claude Code").clicked(){*spec=TabSpec::new(spec.cwd.clone(),vec!["claude".into()]);}
             if ui.button("Codex").clicked(){
                 #[cfg(windows)]
-                let command=vec!["powershell.exe".into(),"-NoLogo".into(),"-NoProfile".into(),"-Command".into(),"codex".into()];
+                let command=vec![crate::model::default_shell(),"/D".into(),"/C".into(),"codex".into()];
                 #[cfg(not(windows))]
                 let command=vec!["codex".into()];
                 *spec=TabSpec::new(spec.cwd.clone(),command);
