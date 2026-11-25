@@ -22,6 +22,7 @@ pub struct Terminal {
     pending_bytes: usize,
     pub generation: u64,
     pub running: bool,
+    tree: Option<crate::process_tree::ProcessTree>,
 }
 
 impl Terminal {
@@ -48,7 +49,15 @@ impl Terminal {
         })?;
         let mut reader = pair.master.try_clone_reader()?;
         let mut writer = pair.master.take_writer()?;
-        let child = pair.slave.spawn_command(command)?;
+        let mut child = pair.slave.spawn_command(command)?;
+        let tree = match crate::process_tree::ProcessTree::attach(child.as_ref()) {
+            Ok(tree) => tree,
+            Err(error) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(error);
+            }
+        };
         drop(pair.slave);
         // Bounded queues prevent a noisy child from consuming unlimited memory.
         let (tx, output) = mpsc::sync_channel(64);
@@ -99,6 +108,7 @@ impl Terminal {
             pending_bytes: 0,
             generation: 0,
             running: true,
+            tree: Some(tree),
         })
     }
 
@@ -306,6 +316,14 @@ impl Drop for Terminal {
         // Signal the child before returning, so process exit cannot race the
         // cleanup thread. ClosePseudoConsole itself can block while draining.
         let master = self.master.take();
+        if let Some(tree) = self.tree.take() {
+            #[cfg(windows)]
+            tree.terminate();
+            #[cfg(unix)]
+            if let Some(master) = &master {
+                tree.terminate(master.as_ref());
+            }
+        }
         let mut child = self.child.take();
         if let Some(child) = &mut child {
             let _ = child.kill();
@@ -429,6 +447,50 @@ mod tests {
                     );
                 }
             }
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn closing_terminal_terminates_descendant_process() {
+        use windows_sys::Win32::{
+            Foundation::{CloseHandle, WAIT_OBJECT_0},
+            System::Threading::{OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject},
+        };
+        let mut command = CommandBuilder::new("powershell.exe");
+        command.args(["-NoLogo","-NoProfile","-Command","$p=Start-Process powershell.exe -ArgumentList '-NoProfile','-Command','Start-Sleep -Seconds 60' -WindowStyle Hidden -PassThru; Write-Output ('DESCENDANT:'+$p.Id); Start-Sleep -Seconds 60"]);
+        let mut terminal = Terminal::spawn(command, || {}).unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+        let pid = loop {
+            terminal.poll();
+            if let Some(pid) = terminal
+                .parser
+                .screen()
+                .contents()
+                .lines()
+                .find_map(|s| s.strip_prefix("DESCENDANT:")?.trim().parse::<u32>().ok())
+            {
+                break pid;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "Descendant did not start: {}",
+                terminal.parser.screen().contents()
+            );
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        };
+        // SAFETY: this handle is opened only for synchronization, then closed
+        // after observing termination of the child created by this test.
+        unsafe {
+            let process = OpenProcess(PROCESS_SYNCHRONIZE, 0, pid);
+            assert!(!process.is_null());
+            drop(terminal);
+            let status = WaitForSingleObject(process, 5000);
+            CloseHandle(process);
+            assert_eq!(
+                status, WAIT_OBJECT_0,
+                "Descendant survived closing terminal"
+            );
         }
     }
 }

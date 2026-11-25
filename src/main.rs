@@ -9,6 +9,7 @@ use config::Settings;
 use std::path::PathBuf;
 mod model;
 mod mouse;
+mod process_tree;
 mod terminal;
 mod view;
 use eframe::egui::{self, Event, Key};
@@ -87,6 +88,8 @@ struct App {
     focus_terminal: bool,
     closing: Option<Close>,
     allow_close: bool,
+    save_failed: bool,
+    discard_session: bool,
     rename: Option<(u64, String)>,
     notice: String,
     settings: Settings,
@@ -181,6 +184,8 @@ impl App {
             focus_terminal: true,
             closing: None,
             allow_close: false,
+            save_failed: false,
+            discard_session: false,
             rename: None,
             notice,
             settings,
@@ -199,18 +204,25 @@ impl App {
             tabs: self.tabs.iter().map(|t| t.spec.for_session()).collect(),
         }
     }
-    fn save_session(&mut self, force: bool) {
+    fn save_session(&mut self, force: bool) -> bool {
         let snapshot = self.snapshot();
         if self.last_session.as_ref() == Some(&snapshot)
             || !force && self.last_save.elapsed() < std::time::Duration::from_secs(1)
         {
-            return;
+            return true;
         }
         self.last_save = std::time::Instant::now();
-        if let Some(store) = &self.store {
-            match store.save(&snapshot) {
-                Ok(()) => self.last_session = Some(snapshot),
-                Err(e) => self.notice = format!("Session not saved: {e:#}"),
+        let Some(store) = &self.store else {
+            return false;
+        };
+        match store.save(&snapshot) {
+            Ok(()) => {
+                self.last_session = Some(snapshot);
+                true
+            }
+            Err(e) => {
+                self.notice = format!("Session not saved: {e:#}");
+                false
             }
         }
     }
@@ -232,11 +244,19 @@ impl App {
     fn close(&mut self, what: Close, ctx: &egui::Context) {
         match what {
             Close::Window => {
-                self.save_session(true);
+                if !self.discard_session && !self.save_session(true) {
+                    self.save_failed = true;
+                    self.closing = Some(Close::Window);
+                    return;
+                }
                 self.allow_close = true;
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             }
             Close::Tab(id) => {
+                if self.tabs.len() == 1 {
+                    self.close(Close::Window, ctx);
+                    return;
+                }
                 if let Some(index) = self.tabs.iter().position(|t| t.id == id) {
                     self.tabs.remove(index);
                     if self.tabs.is_empty() {
@@ -488,14 +508,28 @@ impl eframe::App for App {
         }
         if let Some(what) = self.closing {
             egui::Modal::new(egui::Id::new("close_confirmation")).show(ctx, |ui| {
-                ui.heading("Close running processes?");
-                ui.label("Closing terminates the shell and its attached programs.");
+                ui.heading(if self.save_failed {
+                    "Close without saving the layout?"
+                } else {
+                    "Close running processes?"
+                });
+                ui.label(if self.save_failed {
+                    self.notice.as_str()
+                } else {
+                    "Closing terminates the shell and its attached programs."
+                });
                 ui.horizontal(|ui| {
-                    if ui.button("Cancel").clicked() {
+                    if ui.button("Cancel").clicked() || ui.input(|i| i.key_pressed(Key::Escape)) {
+                        self.save_failed = false;
                         self.closing = None;
                         self.focus_terminal = true;
                     }
-                    if ui.button("Close").clicked() {
+                    if ui.button("Close (Ctrl+Enter)").clicked()
+                        || ui.input(|i| i.modifiers.ctrl && i.key_pressed(Key::Enter))
+                    {
+                        if self.save_failed {
+                            self.discard_session = true;
+                        }
                         self.close(what, ctx);
                     }
                 });
