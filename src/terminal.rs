@@ -385,4 +385,49 @@ mod tests {
             terminal.parser.screen().contents()
         );
     }
+
+    #[test]
+    fn three_terminals_keep_output_isolated() {
+        let mut terminals: Vec<_> = (0..3)
+            .map(|i| {
+                #[cfg(windows)]
+                let mut command = CommandBuilder::new("cmd.exe");
+                #[cfg(not(windows))]
+                let mut command = CommandBuilder::new("/bin/sh");
+                #[cfg(windows)]
+                command.args(["/D", "/C", &format!("echo TAB_{i}")]);
+                #[cfg(not(windows))]
+                command.args(["-c", &format!("printf TAB_{i}")]);
+                Terminal::spawn(command, || {}).unwrap()
+            })
+            .collect();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+        loop {
+            for terminal in &mut terminals {
+                terminal.poll();
+            }
+            if terminals
+                .iter()
+                .enumerate()
+                .all(|(i, t)| t.parser.screen().contents().contains(&format!("TAB_{i}")))
+            {
+                break;
+            }
+            assert!(std::time::Instant::now() < deadline, "Missing tab output");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        for (i, terminal) in terminals.iter().enumerate() {
+            for other in 0..3 {
+                if i != other {
+                    assert!(
+                        !terminal
+                            .parser
+                            .screen()
+                            .contents()
+                            .contains(&format!("TAB_{other}"))
+                    );
+                }
+            }
+        }
+    }
 }
