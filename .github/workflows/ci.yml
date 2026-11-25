@@ -5,7 +5,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, ubuntu-latest, macos-latest]
+        include:
+          - os: windows-latest
+            binary: agent-term.exe
+          - os: ubuntu-latest
+            binary: agent-term
+          - os: macos-latest
+            binary: agent-term
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -18,4 +24,13 @@ jobs:
       - run: cargo fmt --check
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo test --locked
-      - run: cargo build --locked
+      - run: cargo build --release --locked --examples
+      - run: cargo build --release --locked
+      - uses: actions/upload-artifact@v4
+        with:
+          name: AgentTerm-${{ runner.os }}-${{ runner.arch }}
+          path: |
+            target/release/${{ matrix.binary }}
+            README.md
+            config.example.toml
+          if-no-files-found: error
