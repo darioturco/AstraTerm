@@ -1,7 +1,9 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod input;
 mod terminal;
-use eframe::egui::{self, Color32, Event, FontId, Key, Pos2, Rect, Sense, Vec2};
+use eframe::egui::{self, Color32, Event, FontId, Pos2, Rect, Sense, Vec2};
+use input::encode;
 use portable_pty::CommandBuilder;
 use terminal::Terminal;
 
@@ -117,9 +119,12 @@ impl eframe::App for App {
                             continue;
                         }
                         let screen = terminal.parser.screen();
-                        if let Some(bytes) =
-                            encode(event, screen.application_cursor(), screen.bracketed_paste())
-                        {
+                        if let Some(bytes) = encode(
+                            event,
+                            ui.input(|i| i.modifiers),
+                            screen.application_cursor(),
+                            screen.bracketed_paste(),
+                        ) {
                             terminal.parser.screen_mut().set_scrollback(0);
                             terminal.send(bytes);
                         }
@@ -172,100 +177,6 @@ impl eframe::App for App {
     }
 }
 
-fn encode(event: Event, application: bool, bracketed: bool) -> Option<Vec<u8>> {
-    match event {
-        // egui-winit turns Ctrl+C/X into clipboard events before the app sees keys.
-        Event::Copy => Some(vec![3]),
-        Event::Cut => Some(vec![24]),
-        Event::Text(text) => Some(text.into_bytes()),
-        Event::Paste(text) => {
-            let text = text.replace("\r\n", "\n").replace('\n', "\r");
-            Some(if bracketed {
-                format!("\x1b[200~{text}\x1b[201~").into_bytes()
-            } else {
-                text.into_bytes()
-            })
-        }
-        Event::Key {
-            key,
-            pressed: true,
-            modifiers,
-            ..
-        } => {
-            if modifiers.ctrl && !modifiers.alt && !modifiers.shift {
-                let c = match key {
-                    Key::A => 1,
-                    Key::B => 2,
-                    Key::C => 3,
-                    Key::D => 4,
-                    Key::E => 5,
-                    Key::F => 6,
-                    Key::G => 7,
-                    Key::H => 8,
-                    Key::I => 9,
-                    Key::J => 10,
-                    Key::K => 11,
-                    Key::L => 12,
-                    Key::M => 13,
-                    Key::N => 14,
-                    Key::O => 15,
-                    Key::P => 16,
-                    Key::Q => 17,
-                    Key::R => 18,
-                    Key::S => 19,
-                    Key::T => 20,
-                    Key::U => 21,
-                    Key::V => 22,
-                    Key::W => 23,
-                    Key::X => 24,
-                    Key::Y => 25,
-                    Key::Z => 26,
-                    _ => 0,
-                };
-                if c != 0 {
-                    return Some(vec![c]);
-                }
-            }
-            let seq = match key {
-                Key::Enter => "\r",
-                Key::Backspace => "\x7f",
-                Key::Escape => "\x1b",
-                Key::Tab if modifiers.shift => "\x1b[Z",
-                Key::Tab => "\t",
-                Key::ArrowUp if application => "\x1bOA",
-                Key::ArrowDown if application => "\x1bOB",
-                Key::ArrowRight if application => "\x1bOC",
-                Key::ArrowLeft if application => "\x1bOD",
-                Key::ArrowUp => "\x1b[A",
-                Key::ArrowDown => "\x1b[B",
-                Key::ArrowRight => "\x1b[C",
-                Key::ArrowLeft => "\x1b[D",
-                Key::Home => "\x1b[H",
-                Key::End => "\x1b[F",
-                Key::Delete => "\x1b[3~",
-                Key::Insert => "\x1b[2~",
-                Key::PageUp => "\x1b[5~",
-                Key::PageDown => "\x1b[6~",
-                Key::F1 => "\x1bOP",
-                Key::F2 => "\x1bOQ",
-                Key::F3 => "\x1bOR",
-                Key::F4 => "\x1bOS",
-                Key::F5 => "\x1b[15~",
-                Key::F6 => "\x1b[17~",
-                Key::F7 => "\x1b[18~",
-                Key::F8 => "\x1b[19~",
-                Key::F9 => "\x1b[20~",
-                Key::F10 => "\x1b[21~",
-                Key::F11 => "\x1b[23~",
-                Key::F12 => "\x1b[24~",
-                _ => return None,
-            };
-            Some(seq.as_bytes().to_vec())
-        }
-        _ => None,
-    }
-}
-
 fn color(c: vt100::Color, default: Color32) -> Color32 {
     match c {
         vt100::Color::Default => default,
@@ -306,20 +217,6 @@ fn color(c: vt100::Color, default: Color32) -> Color32 {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    #[test]
-    fn paste_respects_terminal_mode() {
-        assert_eq!(
-            encode(Event::Paste("a\nb".into()), false, true).unwrap(),
-            b"\x1b[200~a\rb\x1b[201~"
-        );
-    }
-
-    #[test]
-    fn clipboard_shortcuts_still_allow_shell_interrupt() {
-        assert_eq!(encode(Event::Copy, false, false), Some(vec![3]));
-        assert_eq!(encode(Event::Cut, false, false), Some(vec![24]));
-    }
     #[test]
     fn vt_redraw_and_wide_characters_keep_columns() {
         let mut p = vt100::Parser::new(4, 20, 10);
