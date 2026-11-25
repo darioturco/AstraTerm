@@ -25,6 +25,7 @@ pub struct Terminal {
 }
 
 impl Terminal {
+    #[cfg(test)]
     pub fn spawn(
         command: CommandBuilder,
         wake: impl Fn() + Send + Clone + 'static,

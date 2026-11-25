@@ -1,0 +1,13 @@
+# Copy to your profile's config.toml, or save from Settings.
+# Missing fields use defaults. Shell arguments are separate strings.
+font_size = 16.0
+scrollback = 2000
+max_tabs = 12
+foreground = [220, 223, 230]
+background = [18, 20, 26]
+cursor = [240, 240, 245]
+selection = [55, 77, 110]
+# shell = ["powershell.exe", "-NoLogo"] # Windows
+# shell = ["/bin/bash"]                # Linux/macOS
+# font_path = "/path/to/monospace.ttf"
+# fallback_fonts = ["/path/to/cjk.ttc"]

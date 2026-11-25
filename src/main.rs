@@ -1,5 +1,11 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+mod config;
+mod fonts;
 mod input;
+mod settings_ui;
+use clap::Parser;
+use config::Settings;
+use std::path::PathBuf;
 mod model;
 mod terminal;
 mod view;
@@ -7,7 +13,18 @@ use eframe::egui::{self, Event, Key};
 use model::TabSpec;
 use terminal::Terminal;
 
-const MAX_TABS: usize = 12;
+#[derive(Parser)]
+#[command(version, about = "Native tabbed terminal")]
+struct Args {
+    #[arg(long)]
+    config_dir: Option<PathBuf>,
+    #[arg(long)]
+    cwd: Option<PathBuf>,
+    #[arg(long)]
+    no_restore: bool,
+    #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+    command: Vec<String>,
+}
 struct Tab {
     id: u64,
     spec: TabSpec,
@@ -15,13 +32,19 @@ struct Tab {
     error: Option<String>,
 }
 impl Tab {
-    fn start(id: u64, spec: TabSpec, ctx: &egui::Context) -> Self {
+    fn start(id: u64, spec: TabSpec, settings: &Settings, ctx: &egui::Context) -> Self {
         let wake = ctx.clone();
-        let result = spec
-            .builder()
-            .and_then(|command| Terminal::spawn(command, move || wake.request_repaint()));
+        let result = spec.builder().and_then(|command| {
+            Terminal::spawn_with_scrollback(command, settings.scrollback, move || {
+                wake.request_repaint()
+            })
+        });
         let (terminal, error) = match result {
-            Ok(terminal) => (Some(terminal), None),
+            Ok(mut terminal) => {
+                terminal.parser.callbacks_mut().foreground = settings.foreground;
+                terminal.parser.callbacks_mut().background = settings.background;
+                (Some(terminal), None)
+            }
             Err(error) => (None, Some(format!("Could not start shell: {error:#}"))),
         };
         Self {
@@ -49,29 +72,66 @@ struct App {
     allow_close: bool,
     rename: Option<(u64, String)>,
     notice: String,
+    settings: Settings,
+    config_path: PathBuf,
+    settings_draft: Option<Settings>,
+    settings_error: String,
 }
 impl App {
-    fn new(cc: &eframe::CreationContext<'_>, args: Vec<String>) -> Self {
+    fn new(cc: &eframe::CreationContext<'_>, args: Args, profile: PathBuf) -> Self {
         cc.egui_ctx.set_theme(egui::Theme::Dark);
-        let spec = TabSpec::new(std::env::current_dir().unwrap_or_else(|_| ".".into()), args);
+        let config_path = profile.join("config.toml");
+        let (mut settings, mut notice) = match Settings::load(&config_path) {
+            Ok(s) => (s, String::new()),
+            Err(e) => (Settings::default(), format!("Config: {e:#}")),
+        };
+        match fonts::definitions(&settings) {
+            Ok(fonts) => cc.egui_ctx.set_fonts(fonts),
+            Err(e) => {
+                cc.egui_ctx.set_fonts(fonts::basic_definitions());
+                notice = format!("Fonts: {e:#}");
+                settings.font_path = None;
+                settings.bold_font_path = None;
+                settings.italic_font_path = None;
+                settings.fallback_fonts.clear();
+            }
+        }
+        let cwd = args
+            .cwd
+            .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| ".".into()));
+        let command = if args.command.is_empty() {
+            settings.shell.clone()
+        } else {
+            args.command
+        };
+        let spec = TabSpec::new(cwd, command);
+        let tabs = vec![Tab::start(1, spec, &settings, &cc.egui_ctx)];
         Self {
-            tabs: vec![Tab::start(1, spec, &cc.egui_ctx)],
+            tabs,
             active: 0,
             next_id: 2,
             focus_terminal: true,
             closing: None,
             allow_close: false,
             rename: None,
-            notice: String::new(),
+            notice,
+            settings,
+            config_path,
+            settings_draft: None,
+            settings_error: String::new(),
         }
     }
     fn add_tab(&mut self, ctx: &egui::Context) {
-        if self.tabs.len() >= MAX_TABS {
-            self.notice = format!("Limit: {MAX_TABS} tabs");
+        if self.tabs.len() >= self.settings.max_tabs {
+            self.notice = format!("Limit: {} tabs", self.settings.max_tabs);
             return;
         }
-        let spec = TabSpec::new(self.tabs[self.active].spec.cwd.clone(), Vec::new());
-        self.tabs.push(Tab::start(self.next_id, spec, ctx));
+        let spec = TabSpec::new(
+            self.tabs[self.active].spec.cwd.clone(),
+            self.settings.shell.clone(),
+        );
+        self.tabs
+            .push(Tab::start(self.next_id, spec, &self.settings, ctx));
         self.next_id += 1;
         self.active = self.tabs.len() - 1;
         self.focus_terminal = true;
@@ -115,7 +175,7 @@ impl App {
         }
     }
     fn shortcuts(&mut self, ctx: &egui::Context) {
-        if self.closing.is_some() || self.rename.is_some() {
+        if self.closing.is_some() || self.rename.is_some() || self.settings_draft.is_some() {
             return;
         }
         let mut actions = Vec::new();
@@ -219,6 +279,10 @@ impl eframe::App for App {
                     }
                     ui.separator();
                 }
+                if ui.button("Settings").clicked() {
+                    self.settings_draft = Some(self.settings.clone());
+                    self.settings_error.clear();
+                }
                 add = ui
                     .button("+")
                     .on_hover_text("New shell (Ctrl+Shift+T)")
@@ -251,7 +315,11 @@ impl eframe::App for App {
         egui::CentralPanel::default()
             .frame(
                 egui::Frame::NONE
-                    .fill(egui::Color32::from_rgb(18, 20, 26))
+                    .fill(egui::Color32::from_rgb(
+                        self.settings.background[0],
+                        self.settings.background[1],
+                        self.settings.background[2],
+                    ))
                     .inner_margin(8.0),
             )
             .show(ctx, |ui| {
@@ -260,7 +328,17 @@ impl eframe::App for App {
                     ui.colored_label(egui::Color32::LIGHT_RED, error);
                 }
                 if let Some(terminal) = &mut tab.terminal {
-                    ui.push_id(tab.id, |ui| view::show(ui, terminal, self.focus_terminal));
+                    ui.push_id(tab.id, |ui| {
+                        view::show(
+                            ui,
+                            terminal,
+                            self.focus_terminal,
+                            &self.settings,
+                            self.closing.is_none()
+                                && self.rename.is_none()
+                                && self.settings_draft.is_none(),
+                        )
+                    });
                     self.focus_terminal = false;
                 }
             });
@@ -272,7 +350,7 @@ impl eframe::App for App {
         }
         if restart {
             let tab = &self.tabs[self.active];
-            self.tabs[self.active] = Tab::start(tab.id, tab.spec.clone(), ctx);
+            self.tabs[self.active] = Tab::start(tab.id, tab.spec.clone(), &self.settings, ctx);
             self.focus_terminal = true;
         }
         if let Some(what) = self.closing {
@@ -312,16 +390,67 @@ impl eframe::App for App {
                 self.rename = Some((id, title));
             }
         }
+        if let Some(mut draft) = self.settings_draft.take() {
+            let action =
+                settings_ui::show(ctx, &mut draft, &self.config_path, &self.settings_error);
+            match action {
+                Some(settings_ui::Action::Cancel) => self.focus_terminal = true,
+                Some(settings_ui::Action::Save) => {
+                    let result = draft
+                        .validate()
+                        .and_then(|_| fonts::definitions(&draft))
+                        .and_then(|fonts| {
+                            draft.save(&self.config_path)?;
+                            Ok(fonts)
+                        });
+                    match result {
+                        Ok(fonts) => {
+                            ctx.set_fonts(fonts);
+                            self.settings = draft;
+                            self.focus_terminal = true;
+                            for tab in &mut self.tabs {
+                                if let Some(t) = &mut tab.terminal {
+                                    t.parser.callbacks_mut().foreground = self.settings.foreground;
+                                    t.parser.callbacks_mut().background = self.settings.background;
+                                }
+                            }
+                        }
+                        Err(e) => {
+                            self.settings_error = format!("{e:#}");
+                            self.settings_draft = Some(draft);
+                        }
+                    }
+                }
+                Some(settings_ui::Action::Reload) => {
+                    match Settings::load(&self.config_path) {
+                        Ok(loaded) => {
+                            draft = loaded;
+                            self.settings_error.clear();
+                        }
+                        Err(e) => self.settings_error = format!("{e:#}"),
+                    };
+                    self.settings_draft = Some(draft);
+                }
+                None => self.settings_draft = Some(draft),
+            }
+        }
     }
 }
 fn main() -> eframe::Result {
-    let args = std::env::args().skip(1).collect();
+    let args = Args::parse();
+    let profile = match config::profile_dir(args.config_dir.clone()) {
+        Ok(path) => path,
+        Err(e) => {
+            eprintln!("{e:#}");
+            std::process::exit(1);
+        }
+    };
     eframe::run_native(
         "AgentTerm",
         eframe::NativeOptions {
             viewport: egui::ViewportBuilder::default().with_inner_size([1000.0, 650.0]),
             ..Default::default()
         },
-        Box::new(move |cc| Ok(Box::new(App::new(cc, args)))),
+        Box::new(move |cc| Ok(Box::new(App::new(cc, args, profile)))),
     )
 }
