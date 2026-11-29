@@ -77,14 +77,14 @@ impl TabSpec {
     pub fn builder(&self) -> anyhow::Result<CommandBuilder> {
         anyhow::ensure!(
             self.cwd.is_dir(),
-            "Directory does not exist: {}",
+            "La carpeta no existe: {}",
             self.cwd.display()
         );
         let program = self
             .command
             .first()
             .filter(|s| !s.is_empty())
-            .ok_or_else(|| anyhow::anyhow!("Empty command"))?;
+            .ok_or_else(|| anyhow::anyhow!("Comando vacío"))?;
         let mut builder = CommandBuilder::new(program);
         builder.args(&self.command[1..]);
         builder.cwd(&self.cwd);

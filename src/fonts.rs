@@ -47,10 +47,18 @@ pub fn definitions(settings: &Settings) -> Result<FontDefinitions> {
         if let Some(path) = system_font("symbols") {
             fallbacks.push(path);
         }
+        if let Some(path) = system_font("emoji") {
+            fallbacks.push(path);
+        }
     }
     for (i, path) in fallbacks.iter().enumerate() {
         let name = format!("fallback-{i}");
         insert(&mut fonts, &name, path, FontFamily::Monospace, false)?;
+        fonts
+            .families
+            .entry(FontFamily::Proportional)
+            .or_default()
+            .push(name.clone());
         for style in ["bold", "italic"] {
             fonts
                 .families
@@ -71,8 +79,8 @@ fn insert(
 ) -> Result<()> {
     let bytes = read_limited(path, 64 * 1024 * 1024)?;
     ttf_parser::Face::parse(&bytes, 0)
-        .with_context(|| format!("Invalid font {}", path.display()))?;
-    ensure!(!bytes.is_empty(), "Empty font");
+        .with_context(|| format!("Fuente inválida {}", path.display()))?;
+    ensure!(!bytes.is_empty(), "Fuente vacía");
     fonts
         .font_data
         .insert(name.into(), FontData::from_owned(bytes).into());
@@ -93,6 +101,7 @@ fn system_font(kind: &str) -> Option<PathBuf> {
         "italic" => vec!["C:/Windows/Fonts/consolai.ttf"],
         "cjk" => vec!["C:/Windows/Fonts/msgothic.ttc"],
         "symbols" => vec!["C:/Windows/Fonts/seguisym.ttf"],
+        "emoji" => vec!["C:/Windows/Fonts/seguiemj.ttf"],
         _ => vec![],
     };
     #[cfg(target_os = "linux")]
@@ -112,4 +121,12 @@ fn system_font(kind: &str) -> Option<PathBuf> {
     #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
     let paths: Vec<&str> = Vec::new();
     paths.into_iter().map(PathBuf::from).find(|p| p.is_file())
+}
+
+pub fn shaping_paths(settings: &Settings) -> Vec<PathBuf> {
+    let mut paths: Vec<_> = settings.font_path.iter().cloned().collect();
+    paths.extend(settings.fallback_fonts.iter().cloned());
+    paths.extend(system_font("emoji"));
+    paths.extend(system_font("regular"));
+    paths
 }

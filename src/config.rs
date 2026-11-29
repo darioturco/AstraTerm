@@ -29,6 +29,7 @@ pub const ANSI: [[u8; 3]; 16] = [
 #[serde(default, deny_unknown_fields)]
 pub struct Settings {
     pub font_size: f32,
+    pub notifications: bool,
     pub scrollback: usize,
     pub max_tabs: usize,
     pub shell: Vec<String>,
@@ -46,6 +47,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             font_size: 16.0,
+            notifications: true,
             scrollback: 2000,
             max_tabs: 12,
             shell: vec![crate::model::default_shell()],
@@ -65,16 +67,19 @@ impl Settings {
     pub fn validate(&self) -> Result<()> {
         ensure!(
             self.font_size.is_finite() && (8.0..=40.0).contains(&self.font_size),
-            "Font size must be 8..40"
+            "El tamaño de letra debe estar entre 8 y 40"
         );
         ensure!(
             self.scrollback <= 5000,
-            "Scrollback limit is 5000 lines per tab"
+            "El historial admite hasta 5000 líneas por pestaña"
         );
-        ensure!((1..=12).contains(&self.max_tabs), "Tab limit must be 1..12");
+        ensure!(
+            (1..=12).contains(&self.max_tabs),
+            "El límite debe estar entre 1 y 12 pestañas"
+        );
         ensure!(
             !self.shell.is_empty() && !self.shell[0].trim().is_empty(),
-            "Shell command cannot be empty"
+            "El comando de consola no puede estar vacío"
         );
         ensure!(
             self.shell.len() <= 128
@@ -82,9 +87,12 @@ impl Settings {
                     .shell
                     .iter()
                     .all(|s| s.len() <= 8192 && !s.contains('\0')),
-            "Invalid shell arguments"
+            "Argumentos de consola inválidos"
         );
-        ensure!(self.fallback_fonts.len() <= 8, "At most 8 fallback fonts");
+        ensure!(
+            self.fallback_fonts.len() <= 8,
+            "Se admiten hasta 8 fuentes alternativas"
+        );
         Ok(())
     }
     pub fn load(path: &Path) -> Result<Self> {
@@ -93,7 +101,7 @@ impl Settings {
         }
         let bytes = read_limited(path, 64 * 1024)?;
         let settings: Self =
-            toml::from_str(std::str::from_utf8(&bytes)?).context("Invalid config.toml")?;
+            toml::from_str(std::str::from_utf8(&bytes)?).context("Archivo config.toml inválido")?;
         settings.validate()?;
         Ok(settings)
     }

@@ -200,9 +200,67 @@ impl History {
 mod tests {
     use super::*;
     #[test]
+    fn sidebar_width_survives_profile_save_and_a_new_ui_context() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = eframe::egui::Context::default();
+        crate::app::configure_style(&ctx);
+        let roots = Roots {
+            codex: dir.path().join("codex"),
+            claude: dir.path().join("claude"),
+            opencode: dir.path().join("opencode"),
+        };
+        let mut history = History::with_roots(&ctx, roots.clone());
+        history.width = 437.0;
+        let frame = |ctx: &eframe::egui::Context, history: &mut History| {
+            let _ = ctx.run(
+                eframe::egui::RawInput {
+                    screen_rect: Some(eframe::egui::Rect::from_min_size(
+                        eframe::egui::Pos2::ZERO,
+                        eframe::egui::vec2(1000.0, 650.0),
+                    )),
+                    ..Default::default()
+                },
+                |ctx| {
+                    history.show(ctx);
+                },
+            );
+        };
+        for _ in 0..30 {
+            frame(&ctx, &mut history);
+        }
+        assert_eq!(history.width, 437.0);
+        let mut store = crate::session::Store::acquire(&dir.path().join("profile")).unwrap();
+        store
+            .save(&crate::session::Session {
+                version: 1,
+                active: 0,
+                tabs: Vec::new(),
+                layout: crate::session::Layout {
+                    history_open: true,
+                    history_width: history.width as u16,
+                },
+            })
+            .unwrap();
+        let saved = store.load().unwrap().unwrap();
+        let next_ctx = eframe::egui::Context::default();
+        crate::app::configure_style(&next_ctx);
+        let mut next = History::with_roots(&next_ctx, roots);
+        next.width = f32::from(saved.layout.history_width);
+        for _ in 0..30 {
+            frame(&next_ctx, &mut next);
+        }
+        assert_eq!(next.width, 437.0);
+        next.open = false;
+        frame(&next_ctx, &mut next);
+        next.open = true;
+        frame(&next_ctx, &mut next);
+        assert_eq!(next.width, 437.0);
+    }
+    #[test]
     fn keyboard_search_selects_a_result_and_escape_returns_to_terminal() {
         use eframe::egui::{self, Event, Key, Modifiers};
         let ctx = egui::Context::default();
+        crate::app::configure_style(&ctx);
         let dir = tempfile::tempdir().unwrap();
         let mut history = History::with_roots(
             &ctx,

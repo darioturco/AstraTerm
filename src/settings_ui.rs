@@ -15,43 +15,51 @@ pub fn show(
     let mut action = None;
     egui::Modal::new(egui::Id::new("settings")).show(ctx, |ui| {
         ui.set_width(520.0);
-        ui.heading("Settings");
+        ui.heading("Configuración");
         ui.label(path.display().to_string());
         egui::ScrollArea::vertical()
             .max_height(500.0)
             .show(ui, |ui| {
-                ui.add(egui::Slider::new(&mut settings.font_size, 8.0..=40.0).text("Font size"));
+                ui.add(
+                    egui::Slider::new(&mut settings.font_size, 8.0..=40.0).text("Tamaño de letra"),
+                );
                 ui.add(
                     egui::Slider::new(&mut settings.scrollback, 0..=5000)
-                        .text("History lines (new tabs)"),
+                        .text("Líneas de historial (pestañas nuevas)"),
                 );
-                ui.add(egui::Slider::new(&mut settings.max_tabs, 1..=12).text("Tab limit"));
+                ui.add(
+                    egui::Slider::new(&mut settings.max_tabs, 1..=12).text("Límite de pestañas"),
+                );
+                ui.checkbox(
+                    &mut settings.notifications,
+                    "Avisar si otra pestaña termina o pide atención",
+                );
                 ui.separator();
-                ui.label("Shell and arguments (one argument per field)");
+                ui.label("Consola y argumentos (un campo por argumento)");
                 for arg in &mut settings.shell {
                     ui.text_edit_singleline(arg);
                 }
                 ui.horizontal(|ui| {
-                    if ui.button("Add argument").clicked() {
+                    if ui.button("Agregar argumento").clicked() {
                         settings.shell.push(String::new());
                     }
-                    if ui.button("Remove last argument").clicked() && settings.shell.len() > 1 {
+                    if ui.button("Quitar último argumento").clicked() && settings.shell.len() > 1 {
                         settings.shell.pop();
                     }
                 });
                 ui.separator();
                 for (label, color) in [
-                    ("Foreground", &mut settings.foreground),
-                    ("Background", &mut settings.background),
+                    ("Texto", &mut settings.foreground),
+                    ("Fondo", &mut settings.background),
                     ("Cursor", &mut settings.cursor),
-                    ("Selection", &mut settings.selection),
+                    ("Selección", &mut settings.selection),
                 ] {
                     ui.horizontal(|ui| {
                         ui.color_edit_button_srgb(color);
                         ui.label(label);
                     });
                 }
-                ui.collapsing("ANSI palette", |ui| {
+                ui.collapsing("Paleta ANSI", |ui| {
                     for (index, color) in settings.palette.iter_mut().enumerate() {
                         ui.horizontal(|ui| {
                             ui.color_edit_button_srgb(color);
@@ -60,23 +68,23 @@ pub fn show(
                     }
                 });
                 ui.separator();
-                ui.label("Font files (empty uses system defaults)");
-                edit_path(ui, "Regular", &mut settings.font_path);
-                edit_path(ui, "Bold", &mut settings.bold_font_path);
-                edit_path(ui, "Italic", &mut settings.italic_font_path);
-                ui.label("Additional fallback fonts can be set in config.toml.");
+                ui.label("Archivos de fuentes (vacío: usar las del sistema)");
+                edit_path(ui, "Normal", &mut settings.font_path);
+                edit_path(ui, "Negrita", &mut settings.bold_font_path);
+                edit_path(ui, "Cursiva", &mut settings.italic_font_path);
+                ui.label("Podés agregar fuentes alternativas en config.toml.");
             });
         if !error.is_empty() {
             ui.colored_label(egui::Color32::LIGHT_RED, error);
         }
         ui.horizontal(|ui| {
-            if ui.button("Save and apply").clicked() {
+            if ui.button("Guardar y aplicar").clicked() {
                 action = Some(Action::Save);
             }
-            if ui.button("Reload file").clicked() {
+            if ui.button("Recargar archivo").clicked() {
                 action = Some(Action::Reload);
             }
-            if ui.button("Cancel").clicked() {
+            if ui.button("Cancelar").clicked() {
                 action = Some(Action::Cancel);
             }
         });

@@ -1,0 +1,12 @@
+[package]
+name = "vt100"
+version = "0.16.2"
+edition = "2021"
+license = "MIT"
+description = "VT100 parser with AstraTerm grapheme cluster fixes"
+
+[dependencies]
+itoa = "1"
+unicode-width = "0.2"
+unicode-segmentation = "1.13"
+vte = "0.15"

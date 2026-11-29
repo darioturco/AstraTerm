@@ -43,6 +43,11 @@ def fixtures(root):
     os.environ.update(CODEX_HOME=str(codex), CLAUDE_CONFIG_DIR=str(claude),
                       XDG_DATA_HOME=str(root / 'data'))
     os.environ.pop('OPENCODE_DB', None)
+    binary = root / 'bin'
+    binary.mkdir()
+    (binary / 'opencode.cmd').write_text(
+        '@echo off\n> "%~dp0resume.txt" echo %*\ncmd.exe /D /Q\n', encoding='utf-8')
+    os.environ['PATH'] = str(binary) + os.pathsep + os.environ['PATH']
 
 
 def main():
@@ -71,14 +76,20 @@ def main():
         p, hwnd = ui.launch((repo / args.exe).resolve(), profile,
                             ['--cwd', str(profile), '--', 'cmd.exe', '/D', '/Q'])
         time.sleep(1)
+        if p.poll() is not None:
+            raise RuntimeError(p.communicate()[1].decode(errors='replace'))
         before = ui.descendants(p.pid)
         ui.chord(hwnd, 0x11, 0x10, 0x46)  # Ctrl+Shift+F opens and focuses history.
         ui.text(hwnd, 'opencode')
         ui.capture(hwnd, artifacts / 'search.png')
-        ui.chord(hwnd, 0x0D)  # Enter prepares resume; it must not start an agent.
+        ui.chord(hwnd, 0x0D)  # Enter starts our synthetic agent directly.
+        marker = artifacts / 'fixtures' / 'bin' / 'resume.txt'
+        ui.wait_until(marker.exists)
+        assert marker.read_text().strip() == '--session demo-opencode'
         ui.capture(hwnd, artifacts / 'resume.png')
-        assert ui.descendants(p.pid) == before, 'Preparing resume launched a process'
-        ui.chord(hwnd, 0x1B)  # Cancel launcher, return to terminal.
+        assert len(ui.descendants(p.pid)) > len(before), 'Direct resume did not start a process'
+        ui.chord(hwnd, 0x11, 0x10, 0x57)  # Close the synthetic agent tab.
+        ui.chord(hwnd, 0x11, 0x0D)  # Confirm close; return to original shell.
         ui.chord(hwnd, 0x11, 0x10, 0x46)
         ui.chord(hwnd, 0x1B)  # Escape from search must also return to terminal.
         ui.text(hwnd, 'echo KEYBOARD_OK> keyboard.txt')
@@ -97,12 +108,14 @@ def main():
         ui.capture(hwnd, artifacts / 'restored-panel.png')
         ui.close(p, hwnd, False)
         p = None
-        print(json.dumps({'keyboard_focus': 'PASS', 'resume_without_execution': 'PASS',
+        print(json.dumps({'keyboard_focus': 'PASS', 'direct_resume_with_synthetic_agent': 'PASS',
                           'layout_restore': 'PASS', 'panel_width': 410, 'artifacts': str(artifacts)}))
     finally:
         if p is not None and p.poll() is None:
             p.terminate()
             p.wait(timeout=5)
+        if p is not None:
+            (artifacts / 'stderr.txt').write_bytes(p.communicate()[1])
         if previous:
             ui.u.SetForegroundWindow(previous)
 

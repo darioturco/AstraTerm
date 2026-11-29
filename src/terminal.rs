@@ -22,6 +22,7 @@ pub struct Terminal {
     pending_bytes: usize,
     pub generation: u64,
     pub running: bool,
+    pub last_output: Option<std::time::Instant>,
     tree: Option<crate::process_tree::ProcessTree>,
 }
 
@@ -106,7 +107,7 @@ impl Terminal {
                 scrollback.min(5000),
                 Replies::default(),
             ),
-            status: "Running".into(),
+            status: "En ejecución".into(),
             master: Some(pair.master),
             child: Some(child),
             input: Some(input),
@@ -116,6 +117,7 @@ impl Terminal {
             pending_bytes: 0,
             generation: 0,
             running: true,
+            last_output: None,
             tree: Some(tree),
         })
     }
@@ -127,6 +129,7 @@ impl Terminal {
         for _ in 0..16 {
             match self.output.try_recv() {
                 Ok(Output::Bytes(bytes)) => {
+                    self.last_output = Some(std::time::Instant::now());
                     self.parser.process(&bytes);
                     self.generation = self.generation.wrapping_add(1);
                     for reply in std::mem::take(&mut self.parser.callbacks_mut().pending) {
@@ -134,7 +137,7 @@ impl Terminal {
                     }
                 }
                 Ok(Output::Closed) => {
-                    self.status = "Shell closed".into();
+                    self.status = "Consola cerrada".into();
                     self.input = None;
                     self.running = false;
                 }
@@ -151,7 +154,7 @@ impl Terminal {
         if let Some(child) = &mut self.child
             && let Ok(Some(status)) = child.try_wait()
         {
-            self.status = format!("Exited: {status}");
+            self.status = format!("Finalizó: {status}");
             self.input = None;
             self.running = false;
         }
@@ -166,7 +169,7 @@ impl Terminal {
             return;
         }
         if bytes.len() + self.pending_bytes > 4 * 1024 * 1024 {
-            self.status = "Input exceeds 4 MiB queue; paste was not sent".into();
+            self.status = "El pegado supera 4 MiB; no se envió".into();
             return;
         }
         self.pending_bytes += bytes.len();
@@ -189,7 +192,7 @@ impl Terminal {
                 }
                 Err(mpsc::TrySendError::Disconnected(_)) => {
                     self.pending_bytes -= length;
-                    self.status = "Shell input closed".into();
+                    self.status = "Entrada de la consola cerrada".into();
                     break;
                 }
             }
@@ -215,7 +218,7 @@ impl Terminal {
                 self.size = (rows, cols);
                 self.generation = self.generation.wrapping_add(1);
             }
-            Err(error) => self.status = format!("Resize: {error}"),
+            Err(error) => self.status = format!("Cambio de tamaño: {error}"),
         }
     }
 }
@@ -227,6 +230,9 @@ pub struct Replies {
     pub synchronized: bool,
     pub foreground: [u8; 3],
     pub background: [u8; 3],
+    pub attention: u64,
+    pub completed: u64,
+    pub command_running: Option<bool>,
 }
 
 impl Default for Replies {
@@ -238,11 +244,20 @@ impl Default for Replies {
             synchronized: false,
             foreground: [220, 223, 230],
             background: [18, 20, 26],
+            attention: 0,
+            completed: 0,
+            command_running: None,
         }
     }
 }
 
 impl vt100::Callbacks for Replies {
+    fn audible_bell(&mut self, _: &mut vt100::Screen) {
+        self.attention = self.attention.wrapping_add(1);
+    }
+    fn visual_bell(&mut self, _: &mut vt100::Screen) {
+        self.attention = self.attention.wrapping_add(1);
+    }
     fn unhandled_csi(
         &mut self,
         screen: &mut vt100::Screen,
@@ -303,6 +318,17 @@ impl vt100::Callbacks for Replies {
     }
 
     fn unhandled_osc(&mut self, _: &mut vt100::Screen, params: &[&[u8]]) {
+        if let [b"133", phase, ..] = params {
+            match *phase {
+                b"A" | b"B" => self.command_running = Some(false),
+                b"C" => self.command_running = Some(true),
+                b"D" => {
+                    self.command_running = Some(false);
+                    self.completed = self.completed.wrapping_add(1);
+                }
+                _ => {}
+            }
+        }
         if let [op @ (b"10" | b"11"), b"?"] = params {
             let [r, g, b] = if *op == b"10" {
                 self.foreground
@@ -348,6 +374,18 @@ impl Drop for Terminal {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn attention_and_command_completion_are_explicit_terminal_signals() {
+        let mut parser = vt100::Parser::new_with_callbacks(4, 20, 0, Replies::default());
+        parser.process(b"\x1b]133;C\x07");
+        assert_eq!(parser.callbacks().command_running, Some(true));
+        parser.process(b"\x1b]133;D;0\x07");
+        assert_eq!(parser.callbacks().command_running, Some(false));
+        assert_eq!(parser.callbacks().completed, 1);
+        parser.process(b"\x07");
+        assert_eq!(parser.callbacks().attention, 1);
+        assert!(parser.screen().contents().is_empty());
+    }
 
     #[test]
     fn inherited_no_color_does_not_disable_pty_colors() {
@@ -479,7 +517,7 @@ mod tests {
         terminal.send(vec![b'x'; 4 * 1024 * 1024 + 1]);
         assert!(rx.try_recv().is_err());
         assert_eq!(terminal.pending_bytes, 0);
-        assert!(terminal.status.contains("not sent"));
+        assert!(terminal.status.contains("no se envió"));
     }
 
     #[test]

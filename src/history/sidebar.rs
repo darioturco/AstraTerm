@@ -37,16 +37,15 @@ pub(super) fn show(history: &mut History, ctx: &egui::Context) -> Option<Convers
                 if history.loading { ui.spinner(); ui.label("Leyendo historial..."); }
             });
             let mut reset_selection = false;
-            let search = ui.horizontal(|ui| {
+            let search = ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let clear = ui.small_button("×").on_hover_text("Limpiar búsqueda").clicked();
+                if clear {history.query.clear(); reset_selection = true;}
                 let response = ui.add(egui::TextEdit::singleline(&mut history.query)
                     .id_salt("history_search").hint_text("Buscar (Ctrl+Shift+F)").char_limit(200)
-                    // TextEdit's desired width excludes its own horizontal margins.
-                    .desired_width((ui.available_width() - 40.0).max(80.0)));
-                if std::mem::take(&mut history.focus_search) { response.request_focus(); }
+                    .margin(egui::Margin::same(4))
+                    .desired_width((ui.available_width() - 8.0).max(40.0)));
+                if std::mem::take(&mut history.focus_search) || clear { response.request_focus(); }
                 reset_selection |= response.changed();
-                if ui.small_button("x").on_hover_text("Limpiar busqueda").clicked() {
-                    history.query.clear(); reset_selection = true; response.request_focus();
-                }
                 response
             }).inner;
             ui.horizontal_wrapped(|ui| {
@@ -90,8 +89,8 @@ pub(super) fn show(history: &mut History, ctx: &egui::Context) -> Option<Convers
             ui.separator();
             if matches.is_empty() && !history.loading { ui.label("No hay conversaciones que coincidan."); }
             let mut scroll = egui::ScrollArea::vertical().id_salt("conversation_list");
-            if moved { scroll = scroll.vertical_scroll_offset(history.selected as f32 * (82.0 + ui.spacing().item_spacing.y)); }
-            scroll.show_rows(ui, 82.0, matches.len(), |ui, range| {
+            if moved { scroll = scroll.vertical_scroll_offset(history.selected as f32 * (103.0 + ui.spacing().item_spacing.y)); }
+            scroll.show_rows(ui, 103.0, matches.len(), |ui, range| {
                 for index in range {
                     let c = matches[index];
                     ui.push_id((c.agent.label(), &c.id), |ui| {
@@ -102,10 +101,13 @@ pub(super) fn show(history: &mut History, ctx: &egui::Context) -> Option<Convers
                             ui.horizontal(|ui| {
                                 ui.label(RichText::new(c.agent.label()).color(color(c.agent)).strong());
                                 ui.label(RichText::new(date(c.updated_ms)).small().weak()).on_hover_text("Ultima actividad (UTC)");
-                                if ui.small_button("Reabrir").on_hover_text("Preparar la reanudacion en una pestana").clicked() { selected = Some(c.clone()); }
+                                if ui.small_button("Reabrir").on_hover_text("Abrir directamente en una pestaña; si ya está abierta, enfocarla").clicked() { selected = Some(c.clone()); }
                             });
                             ui.add(egui::Label::new(RichText::new(&c.title).strong()).truncate())
                                 .on_hover_text(format!("{}\n{}", c.title, c.cwd.as_ref().map_or("Carpeta no registrada".into(), |p| p.display().to_string())));
+                            if c.cwd.as_ref().is_none_or(|path| !path.is_dir()) {
+                                ui.label(RichText::new("Carpeta no disponible: se pedirá corregirla").small().color(Color32::LIGHT_RED));
+                            }
                             let model = c.models.last().map_or("Modelo no registrado", String::as_str);
                             ui.add(egui::Label::new(RichText::new(model).small().color(color(c.agent))).truncate())
                                 .on_hover_text(if c.models.is_empty() { "El historial no registra el modelo; no se infiere desde la configuracion actual.".into() }

@@ -86,7 +86,11 @@ def window(pid):
     return found[0] if found else None
 
 def key(hwnd,vk,up=False,scan=0,unicode=False):
-    if not up:assert u.GetForegroundWindow()==hwnd,'Focus changed; refusing to send keys'
+    if not up:
+        foreground=u.GetForegroundWindow()
+        title=c.create_unicode_buffer(256)
+        u.GetWindowTextW(foreground,title,256)
+        assert foreground==hwnd,f'Focus changed to {title.value!r}; refusing to send keys'
     event=INPUT(1,UNION(key=KEY(vk,scan,(2 if up else 0)|(4 if unicode else 0),0,0)))
     assert u.SendInput(1,c.byref(event),c.sizeof(event))==1,'SendInput failed'
 

@@ -11,7 +11,11 @@ use std::path::PathBuf;
 mod model;
 mod mouse;
 mod process_tree;
+mod shaping;
 mod terminal;
+mod transcript;
+#[cfg(test)]
+mod unicode_tests;
 mod view;
 use eframe::egui;
 mod app;

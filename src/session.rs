@@ -92,7 +92,7 @@ impl Store {
             .truncate(false)
             .open(profile.join("session.lock"))?;
         lock.try_lock().context(
-            "Another AstraTerm window is using this profile; session saving is disabled",
+            "Otra ventana de AstraTerm usa este perfil; esta ventana no guardará la disposición",
         )?;
         Ok(Self {
             path: profile.join("session.toml"),

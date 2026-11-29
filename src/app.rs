@@ -12,6 +12,10 @@ struct Tab {
     error: Option<String>,
     view: view::State,
     focused: bool,
+    unread: bool,
+    attention: bool,
+    seen_attention: u64,
+    seen_completed: u64,
 }
 impl Tab {
     fn dormant(id: u64, spec: TabSpec) -> Self {
@@ -22,13 +26,17 @@ impl Tab {
             error: None,
             view: view::State::default(),
             focused: false,
+            unread: false,
+            attention: false,
+            seen_attention: 0,
+            seen_completed: 0,
         }
     }
 
     fn start(id: u64, spec: TabSpec, settings: &Settings, ctx: &egui::Context) -> Self {
         Self::try_start(id, spec.clone(), settings, ctx).unwrap_or_else(|error| {
             let mut tab = Self::dormant(id, spec);
-            tab.error = Some(format!("Could not start program: {error:#}"));
+            tab.error = Some(format!("No se pudo iniciar el programa: {error:#}"));
             tab
         })
     }
@@ -54,6 +62,10 @@ impl Tab {
             error: None,
             view: view::State::default(),
             focused: false,
+            unread: false,
+            attention: false,
+            seen_attention: 0,
+            seen_completed: 0,
         })
     }
     fn running(&self) -> bool {
@@ -86,20 +98,30 @@ pub(crate) struct App {
     last_session: Option<session::Session>,
     last_save: std::time::Instant,
     history: history::History,
+    drag_tab: Option<u64>,
+}
+pub(crate) fn configure_style(ctx: &egui::Context) {
+    ctx.set_theme(egui::Theme::Dark);
+    ctx.style_mut(|style| {
+        style.spacing.button_padding = egui::vec2(10.0, 6.0);
+        style.spacing.item_spacing = egui::vec2(8.0, 7.0);
+        style.visuals.selection.bg_fill = egui::Color32::from_rgb(35, 86, 110);
+        style.visuals.panel_fill = egui::Color32::from_rgb(24, 28, 36);
+    });
 }
 impl App {
     pub(crate) fn new(cc: &eframe::CreationContext<'_>, args: Args, profile: PathBuf) -> Self {
-        cc.egui_ctx.set_theme(egui::Theme::Dark);
+        configure_style(&cc.egui_ctx);
         let config_path = profile.join("config.toml");
         let (mut settings, mut notice) = match Settings::load(&config_path) {
             Ok(s) => (s, String::new()),
-            Err(e) => (Settings::default(), format!("Config: {e:#}")),
+            Err(e) => (Settings::default(), format!("Configuración: {e:#}")),
         };
         match fonts::definitions(&settings) {
             Ok(fonts) => cc.egui_ctx.set_fonts(fonts),
             Err(e) => {
                 cc.egui_ctx.set_fonts(fonts::basic_definitions());
-                notice = format!("Fonts: {e:#}");
+                notice = format!("Fuentes: {e:#}");
                 settings.font_path = None;
                 settings.bold_font_path = None;
                 settings.italic_font_path = None;
@@ -112,7 +134,7 @@ impl App {
                 let loaded = match store.load() {
                     Ok(session) => session,
                     Err(e) => {
-                        notice = format!("Saved session preserved: {e:#}");
+                        notice = format!("Sesión guardada conservada: {e:#}");
                         None
                     }
                 };
@@ -190,6 +212,7 @@ impl App {
             last_session,
             last_save: std::time::Instant::now(),
             history,
+            drag_tab: None,
         }
     }
     fn snapshot(&self) -> session::Session {
@@ -214,15 +237,15 @@ impl App {
                 self.tabs
                     .iter()
                     .position(|t| t.id == id)
-                    .ok_or_else(|| anyhow::anyhow!("The original tab no longer exists"))
+                    .ok_or_else(|| anyhow::anyhow!("La pestaña original ya no existe"))
             })
             .transpose()?;
         anyhow::ensure!(
             replace.is_some() || self.tabs.len() < self.settings.max_tabs,
-            "Tab limit reached"
+            "Se alcanzó el límite de pestañas"
         );
         if let Some(index) = replace {
-            anyhow::ensure!(!self.tabs[index].running(), "The tab is still running");
+            anyhow::ensure!(!self.tabs[index].running(), "La pestaña sigue en ejecución");
         }
         let id = replace.map_or(self.next_id, |index| self.tabs[index].id);
         // Spawn first: failure keeps the launcher draft and existing layout intact.
@@ -237,6 +260,34 @@ impl App {
         }
         self.focus_terminal = true;
         Ok(())
+    }
+    fn resume_conversation(&mut self, conversation: history::Conversation, ctx: &egui::Context) {
+        match conversation.resume_spec() {
+            Ok(spec) => {
+                if let Some(index) = self.tabs.iter().position(|tab| {
+                    tab.running() && tab.spec.cwd == spec.cwd && tab.spec.command == spec.command
+                }) {
+                    self.active = index;
+                    self.focus_terminal = true;
+                    return;
+                }
+                if let Err(error) = self.launch_tab(None, spec.clone(), ctx) {
+                    self.launcher = Some((None, spec));
+                    self.launch_error = format!("No se pudo reabrir la conversación: {error:#}");
+                }
+            }
+            Err(error) => self.notice = format!("No se puede reabrir: {error:#}"),
+        }
+    }
+    fn move_tab(&mut self, from: usize, to: usize) {
+        if from == to || from >= self.tabs.len() || to >= self.tabs.len() {
+            return;
+        }
+        let active = self.tabs[self.active].id;
+        let tab = self.tabs.remove(from);
+        self.tabs.insert(to, tab);
+        self.active = self.tabs.iter().position(|tab| tab.id == active).unwrap();
+        self.focus_terminal = true;
     }
     fn save_session(&mut self, force: bool) -> bool {
         let snapshot = self.snapshot();
@@ -255,14 +306,14 @@ impl App {
                 true
             }
             Err(e) => {
-                self.notice = format!("Session not saved: {e:#}");
+                self.notice = format!("No se guardó la sesión: {e:#}");
                 false
             }
         }
     }
     fn add_tab(&mut self, ctx: &egui::Context) {
         if self.tabs.len() >= self.settings.max_tabs {
-            self.notice = format!("Limit: {} tabs", self.settings.max_tabs);
+            self.notice = format!("Límite: {} pestañas", self.settings.max_tabs);
             return;
         }
         let spec = TabSpec::new(
@@ -351,6 +402,12 @@ impl App {
                         Some(5)
                     } else if m.ctrl && m.shift && *key == Key::F {
                         Some(6)
+                    } else if (m.ctrl || m.mac_cmd) && !m.shift && *key == Key::F {
+                        Some(7)
+                    } else if m.alt && m.shift && *key == Key::ArrowLeft {
+                        Some(8)
+                    } else if m.alt && m.shift && *key == Key::ArrowRight {
+                        Some(9)
                     } else if m.ctrl && *key == Key::Tab {
                         Some(if m.shift { 3 } else { 2 })
                     } else {
@@ -391,6 +448,12 @@ impl App {
                     self.history.focus_search = true;
                     self.focus_terminal = false;
                 }
+                7 => {
+                    self.tabs[self.active].view.open_search();
+                    self.focus_terminal = false;
+                }
+                8 => self.move_tab(self.active, self.active.saturating_sub(1)),
+                9 => self.move_tab(self.active, (self.active + 1).min(self.tabs.len() - 1)),
                 3 => {
                     self.active = (self.active + self.tabs.len() - 1) % self.tabs.len();
                     self.focus_terminal = true;
@@ -410,9 +473,29 @@ impl eframe::App for App {
             return;
         }
         ctx.request_repaint_after(std::time::Duration::from_millis(33));
-        for tab in &mut self.tabs {
+        for (index, tab) in self.tabs.iter_mut().enumerate() {
             if let Some(terminal) = &mut tab.terminal {
+                let was_running = terminal.running;
+                let generation = terminal.generation;
                 terminal.poll();
+                let callbacks = terminal.parser.callbacks();
+                if index != self.active {
+                    tab.unread |= generation != terminal.generation;
+                    let alert = was_running && !terminal.running
+                        || callbacks.attention != tab.seen_attention
+                        || callbacks.completed != tab.seen_completed;
+                    tab.attention |= alert;
+                    if alert && self.settings.notifications {
+                        ctx.send_viewport_cmd(egui::ViewportCommand::RequestUserAttention(
+                            egui::UserAttentionType::Informational,
+                        ));
+                    }
+                } else {
+                    tab.unread = false;
+                    tab.attention = false;
+                }
+                tab.seen_attention = callbacks.attention;
+                tab.seen_completed = callbacks.completed;
                 if !tab.spec.custom_title && !terminal.parser.callbacks().title.is_empty() {
                     tab.spec.title = terminal.parser.callbacks().title.clone();
                 }
@@ -426,6 +509,7 @@ impl eframe::App for App {
         let mut close = None;
         let mut add = false;
         let mut restart = false;
+        let mut reorder = None;
         egui::TopBottomPanel::top("tabs").show(ctx, |ui| {
             ui.horizontal_wrapped(|ui| {
                 if ui
@@ -436,40 +520,41 @@ impl eframe::App for App {
                     self.history.open = !self.history.open;
                     self.focus_terminal = true;
                 }
+                ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
                 for (index, tab) in self.tabs.iter().enumerate() {
                     let short_title: String = tab.spec.title.chars().take(24).collect();
-                    let response = ui.selectable_label(
-                        self.active == index,
-                        format!(
-                            "{}{}",
-                            short_title,
-                            if tab.running() {
-                                ""
-                            } else if tab.terminal.is_none() && tab.error.is_none() {
-                                " (saved)"
-                            } else {
-                                " (exited)"
-                            }
-                        ),
-                    );
-                    let response = response.on_hover_text(&tab.spec.title);
+                    let activity = if tab.attention {" !"} else if tab.unread {" •"} else if tab.terminal.as_ref().is_some_and(|t| t.parser.callbacks().command_running == Some(true)) {" ↻"} else if tab.terminal.as_ref().is_some_and(|t|t.last_output.is_some_and(|time|time.elapsed()<std::time::Duration::from_millis(700))) {" ·"} else if tab.running() {""} else if tab.terminal.is_none() && tab.error.is_none() {" (guardada)"} else {" (finalizada)"};
+                    let mut label = egui::RichText::new(format!("{short_title}{activity}"));
+                    if tab.attention {label=label.color(egui::Color32::from_rgb(255,190,100));}
+                    else if tab.unread {label=label.color(egui::Color32::from_rgb(110,210,240));}
+                    let response = ui.add(egui::Button::selectable(self.active == index, label)
+                        .sense(egui::Sense::click_and_drag()));
+                    response.dnd_set_drag_payload(tab.id);
+                    if response.drag_started() { self.drag_tab = Some(tab.id); }
+                    if let Some(source) = response.dnd_release_payload::<u64>()
+                        && let Some(from) = self.tabs.iter().position(|tab| tab.id == *source) {
+                        reorder = Some((from,index));
+                    }
+                    let response = response.on_hover_text(format!("{}\n{}\nArrastrá para reordenar. Alt+Shift+←/→\n• salida sin leer · salida reciente ! atención",tab.spec.title,tab.spec.cwd.display()));
                     if response.clicked() {
                         self.active = index;
                         self.focus_terminal = true;
                     }
                     response.context_menu(|ui| {
-                        if ui.button("Rename").clicked() {
+                        if ui.button("Renombrar").clicked() {
                             self.rename = Some((tab.id, tab.spec.title.clone()));
                             ui.close();
                         }
-                        if ui.button("Close").clicked() {
+                        if ui.button("Mover a la izquierda").clicked() { reorder=Some((index,index.saturating_sub(1)));ui.close(); }
+                        if ui.button("Mover a la derecha").clicked() { reorder=Some((index,(index+1).min(self.tabs.len()-1)));ui.close(); }
+                        if ui.button("Cerrar").clicked() {
                             close = Some(tab.id);
                             ui.close();
                         }
                     });
                     if ui
                         .small_button("x")
-                        .on_hover_text("Close tab (Ctrl+Shift+W)")
+                        .on_hover_text("Cerrar pestaña (Ctrl+Shift+W)")
                         .clicked()
                     {
                         close = Some(tab.id);
@@ -477,8 +562,8 @@ impl eframe::App for App {
                     ui.separator();
                 }
                 if ui
-                    .button("Launch...")
-                    .on_hover_text("Choose a shell or agent (Ctrl+Shift+P)")
+                    .button("Abrir…")
+                    .on_hover_text("Elegir consola o agente (Ctrl+Shift+P)")
                     .clicked()
                 {
                     self.launcher = Some((
@@ -490,26 +575,32 @@ impl eframe::App for App {
                     ));
                     self.launch_error.clear();
                 }
-                if ui.button("Settings").clicked() {
+                if ui.button("Configuración").clicked() {
                     self.settings_draft = Some(self.settings.clone());
                     self.settings_error.clear();
                 }
                 add = ui
                     .button("+")
-                    .on_hover_text("New shell (Ctrl+Shift+T)")
+                    .on_hover_text("Nueva consola (Ctrl+Shift+T)")
                     .clicked();
             });
         });
+        if let Some((from, to)) = reorder {
+            self.move_tab(from, to);
+        }
+        if ctx.input(|i| i.pointer.any_released()) {
+            self.drag_tab = None;
+        }
         egui::TopBottomPanel::bottom("status").show(ctx, |ui| {
             ui.horizontal(|ui| {
                 ui.label(
                     self.tabs[self.active]
                         .terminal
                         .as_ref()
-                        .map_or("Not running", |t| &t.status),
+                        .map_or("Sin iniciar", |t| &t.status),
                 );
                 if !self.tabs[self.active].running() {
-                    if ui.button("Edit command...").clicked() {
+                    if ui.button("Editar comando…").clicked() {
                         self.launcher = Some((
                             Some(self.tabs[self.active].id),
                             self.tabs[self.active].spec.clone(),
@@ -518,46 +609,50 @@ impl eframe::App for App {
                     }
                     restart = ui
                         .button(if self.tabs[self.active].terminal.is_none() {
-                            "Start"
+                            "Iniciar"
                         } else {
-                            "Restart"
+                            "Reiniciar"
                         })
                         .clicked();
                 }
                 ui.separator();
-                ui.label(self.tabs[self.active].spec.cwd.display().to_string());
                 if !self.notice.is_empty() {
                     ui.label(&self.notice);
                 }
                 if self.store.as_ref().is_some_and(|s| s.blocked)
-                    && ui.button("Replace unreadable saved session").clicked()
+                    && ui.button("Reemplazar la sesión ilegible").clicked()
                 {
                     let snapshot = self.snapshot();
                     match self.store.as_mut().unwrap().replace_unreadable(&snapshot) {
                         Ok(()) => {
                             self.last_session = Some(snapshot);
-                            self.notice = "Saved session replaced".into();
+                            self.notice = "Sesión guardada reemplazada".into();
                         }
                         Err(e) => self.notice = format!("{e:#}"),
                     }
                 }
 
-                if ui.button("Copy screen").clicked()
+                if ui
+                    .button("Buscar")
+                    .on_hover_text("Buscar en la salida (Ctrl+F)")
+                    .clicked()
+                {
+                    self.tabs[self.active].view.open_search();
+                    self.focus_terminal = false;
+                }
+                if ui.button("Copiar").clicked()
                     && let Some(t) = &self.tabs[self.active].terminal
                 {
                     ctx.copy_text(self.tabs[self.active].view.copy_text(t.parser.screen()));
                     self.focus_terminal = true;
                 }
+                let path = self.tabs[self.active].spec.cwd.display().to_string();
+                ui.add(egui::Label::new(egui::RichText::new(&path).small().weak()).truncate())
+                    .on_hover_text(path);
             });
         });
         if let Some(conversation) = self.history.show(ctx) {
-            match conversation.resume_spec() {
-                Ok(spec) => {
-                    self.launcher = Some((None, spec));
-                    self.launch_error.clear();
-                }
-                Err(error) => self.notice = format!("No se puede reabrir: {error:#}"),
-            }
+            self.resume_conversation(conversation, ctx);
         }
         if std::mem::take(&mut self.history.return_to_terminal) {
             self.focus_terminal = true;
@@ -575,10 +670,10 @@ impl eframe::App for App {
             .show(ctx, |ui| {
                 let tab = &mut self.tabs[self.active];
                 if tab.terminal.is_none() && tab.error.is_none() {
-                ui.heading("Saved tab");ui.label(tab.spec.cwd.display().to_string());
-                if tab.spec.command.is_empty(){ui.label("Command omitted from session because it contained credential flags. Start opens the configured shell.");}
+                ui.heading("Pestaña guardada");ui.label(tab.spec.cwd.display().to_string());
+                if tab.spec.command.is_empty(){ui.label("El comando contenía credenciales y no se guardó. Iniciar abre la consola configurada.");}
                 else {ui.monospace(format!("{:?}",tab.spec.command));}
-                ui.label("This command has not been started.");restart |= ui.button("Start saved tab").clicked();
+                ui.label("Esta pestaña está lista para iniciar.");restart |= ui.button("Iniciar pestaña guardada").clicked();
             }
             if let Some(error) = &tab.error {
                     ui.colored_label(egui::Color32::LIGHT_RED, error);
@@ -617,22 +712,22 @@ impl eframe::App for App {
         if let Some(what) = self.closing {
             egui::Modal::new(egui::Id::new("close_confirmation")).show(ctx, |ui| {
                 ui.heading(if self.save_failed {
-                    "Close without saving the layout?"
+                    "¿Cerrar sin guardar la disposición?"
                 } else {
-                    "Close running processes?"
+                    "¿Cerrar los procesos activos?"
                 });
                 ui.label(if self.save_failed {
                     self.notice.as_str()
                 } else {
-                    "Closing terminates the shell and its attached programs."
+                    "Se cerrarán la consola y los programas de esta pestaña o ventana."
                 });
                 ui.horizontal(|ui| {
-                    if ui.button("Cancel").clicked() || ui.input(|i| i.key_pressed(Key::Escape)) {
+                    if ui.button("Cancelar").clicked() || ui.input(|i| i.key_pressed(Key::Escape)) {
                         self.save_failed = false;
                         self.closing = None;
                         self.focus_terminal = true;
                     }
-                    if ui.button("Close (Ctrl+Enter)").clicked()
+                    if ui.button("Cerrar (Ctrl+Enter)").clicked()
                         || ui.input(|i| i.modifiers.ctrl && i.key_pressed(Key::Enter))
                     {
                         if self.save_failed {
@@ -646,10 +741,10 @@ impl eframe::App for App {
         if let Some((id, mut title)) = self.rename.take() {
             let mut done = false;
             egui::Modal::new(egui::Id::new("rename")).show(ctx, |ui| {
-                ui.heading("Rename tab");
+                ui.heading("Renombrar pestaña");
                 let response = ui.text_edit_singleline(&mut title);
                 response.request_focus();
-                if ui.button("Save").clicked() || ui.input(|i| i.key_pressed(Key::Enter)) {
+                if ui.button("Guardar").clicked() || ui.input(|i| i.key_pressed(Key::Enter)) {
                     if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) {
                         tab.spec.title = title.chars().take(80).collect();
                         tab.spec.custom_title = true;
@@ -657,7 +752,7 @@ impl eframe::App for App {
                     done = true;
                     self.focus_terminal = true;
                 }
-                if ui.button("Cancel").clicked() || ui.input(|i| i.key_pressed(Key::Escape)) {
+                if ui.button("Cancelar").clicked() || ui.input(|i| i.key_pressed(Key::Escape)) {
                     done = true;
                     self.focus_terminal = true;
                 }
@@ -800,6 +895,7 @@ mod tests {
             store: None,
             last_session: None,
             last_save: std::time::Instant::now(),
+            drag_tab: None,
             history: history::History::with_roots(
                 &ctx,
                 history::Roots {
@@ -819,7 +915,30 @@ mod tests {
         }
         app.settings.max_tabs = 1;
         let error = app.launch_tab(None, missing, &ctx).unwrap_err();
-        assert_eq!(error.to_string(), "Tab limit reached");
+        assert_eq!(error.to_string(), "Se alcanzó el límite de pestañas");
         assert_eq!(app.tabs[0].spec, original);
+        app.settings.max_tabs = 12;
+        app.tabs.push(Tab::dormant(3, original.clone()));
+        app.tabs.push(Tab::dormant(4, original.clone()));
+        app.active = 1;
+        app.move_tab(0, 2);
+        assert_eq!(app.tabs.iter().map(|t| t.id).collect::<Vec<_>>(), [3, 4, 1]);
+        assert_eq!(app.tabs[app.active].id, 3);
+        let conversation = history::Conversation {
+            agent: history::Agent::Codex,
+            id: "missing-folder-session".into(),
+            title: "Carpeta movida".into(),
+            cwd: Some(dir.path().join("missing-folder")),
+            models: Vec::new(),
+            updated_ms: 0,
+            archived: false,
+        };
+        app.resume_conversation(conversation, &ctx);
+        assert_eq!(app.tabs.len(), 3);
+        assert_eq!(
+            app.launcher.as_ref().unwrap().1.command.last().unwrap(),
+            "missing-folder-session"
+        );
+        assert!(app.launch_error.contains("carpeta"));
     }
 }
