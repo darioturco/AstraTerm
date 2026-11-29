@@ -45,14 +45,17 @@ impl Terminal {
         command: CommandBuilder,
         wake: impl Fn() + Send + Clone + 'static,
     ) -> Result<Self> {
-        Self::spawn_with_scrollback(command, 2000, wake)
+        Self::spawn_sized(command, 2000, 24, 80, wake)
     }
 
-    pub fn spawn_with_scrollback(
+    pub fn spawn_sized(
         mut command: CommandBuilder,
         scrollback: usize,
+        rows: u16,
+        cols: u16,
         wake: impl Fn() + Send + Clone + 'static,
     ) -> Result<Self> {
+        anyhow::ensure!(rows > 0 && cols > 0, "Invalid initial terminal size");
         command.env("TERM", "xterm-256color");
         command.env("COLORTERM", "truecolor");
         // AstraTerm is an interactive color terminal, even when launched by a
@@ -64,8 +67,8 @@ impl Terminal {
         }
         command.env("TERM_PROGRAM", "AstraTerm");
         let pair = native_pty_system().openpty(PtySize {
-            rows: 24,
-            cols: 80,
+            rows,
+            cols,
             pixel_width: 0,
             pixel_height: 0,
         })?;
@@ -115,8 +118,8 @@ impl Terminal {
         });
         Ok(Self {
             parser: vt100::Parser::new_with_callbacks(
-                24,
-                80,
+                rows,
+                cols,
                 scrollback.min(5000),
                 Replies::default(),
             ),
@@ -125,7 +128,7 @@ impl Terminal {
             child: Some(child),
             input: Some(input),
             output,
-            size: (24, 80),
+            size: (rows, cols),
             pending_input: VecDeque::new(),
             pending_bytes: 0,
             generation: 0,
@@ -386,6 +389,108 @@ impl Drop for Terminal {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    #[cfg(windows)]
+    #[ignore = "Starts a local Claude CLI, edits unsent text, and writes diagnostic screens under target"]
+    fn claude_unsent_editing_smoke() {
+        use super::*;
+        use std::time::{Duration, Instant};
+        let exe = std::env::var_os("ASTRATERM_CLAUDE_EXE").expect("Set ASTRATERM_CLAUDE_EXE");
+        let mut command = CommandBuilder::new(exe);
+        command.cwd(
+            std::env::var_os("USERPROFILE")
+                .map(std::path::PathBuf::from)
+                .unwrap()
+                .join("Desktop"),
+        );
+        configure_claude(&mut command, true);
+        let mut terminal = Terminal::spawn_sized(command, 2000, 40, 140, || {}).unwrap();
+        let pump = |terminal: &mut Terminal, trace: &mut Vec<u8>, ms| {
+            let deadline = Instant::now() + Duration::from_millis(ms);
+            while Instant::now() < deadline {
+                while let Ok(output) = terminal.output.try_recv() {
+                    if let Output::Bytes(bytes) = output {
+                        trace.extend(&bytes);
+                        terminal.parser.process(&bytes);
+                        for reply in std::mem::take(&mut terminal.parser.callbacks_mut().pending) {
+                            terminal.send(reply);
+                        }
+                    }
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        };
+        let mut trace = Vec::new();
+        pump(&mut terminal, &mut trace, 10000);
+        let startup = terminal.parser.screen().contents();
+        assert!(
+            startup
+                .lines()
+                .any(|line| line.chars().count() == 140 && line.chars().all(|c| c == '─')),
+            "Claude did not start at full width: {startup}"
+        );
+        for (stage, input, expected) in [
+            ("initial", &b""[..], "❯"),
+            ("q", b"q", "❯ q"),
+            ("qz", b"z", "❯ qz"),
+            ("qzx", b"x", "❯ qzx"),
+            ("qz-delete", b"\x7f", "❯ qz"),
+            ("q-delete", b"\x7f", "❯ q"),
+            ("empty", b"\x7f", "❯"),
+        ] {
+            terminal.send(input.to_vec());
+            pump(&mut terminal, &mut trace, 350);
+            let screen = terminal.parser.screen();
+            let snapshot = format!(
+                "cursor={:?}\n{}",
+                screen.cursor_position(),
+                screen.contents()
+            );
+            std::fs::write(format!("target/claude-edit-{stage}.txt"), &snapshot).unwrap();
+            std::fs::write(format!("target/claude-edit-{stage}.bin"), &trace).unwrap();
+            trace.clear();
+            let contents = screen.contents();
+            let prompt = contents
+                .lines()
+                .find(|line| line.starts_with('❯'))
+                .expect("Claude prompt")
+                .replace('\u{a0}', " ");
+            assert_eq!(prompt.trim_end(), expected, "Unexpected prompt at {stage}");
+            println!("{stage}: editing and erase OK");
+        }
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn child_observes_initial_size_before_any_resize() {
+        use super::*;
+        let mut command = CommandBuilder::new("powershell.exe");
+        command.args([
+            "-NoLogo",
+            "-NoProfile",
+            "-Command",
+            "$s=$Host.UI.RawUI.WindowSize; Write-Output ('INITIAL_SIZE:'+$s.Width+':'+$s.Height)",
+        ]);
+        let mut terminal = Terminal::spawn_sized(command, 2000, 31, 137, || {}).unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            terminal.poll();
+            if terminal
+                .parser
+                .screen()
+                .contents()
+                .contains("INITIAL_SIZE:137:31")
+            {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "Wrong initial size: {}",
+                terminal.parser.screen().contents()
+            );
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    }
     #[test]
     fn compact_claude_respects_explicit_preferences() {
         use portable_pty::CommandBuilder;

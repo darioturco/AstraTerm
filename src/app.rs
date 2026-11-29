@@ -48,9 +48,12 @@ impl Tab {
         ctx: &egui::Context,
     ) -> anyhow::Result<Self> {
         let wake = ctx.clone();
+        let (rows, cols) = ctx
+            .data(|data| data.get_temp::<(u16, u16)>(egui::Id::new("terminal_grid_size")))
+            .unwrap_or((24, 80));
         let mut terminal = spec.builder().and_then(|mut command| {
             crate::terminal::configure_claude(&mut command, settings.compact_claude);
-            Terminal::spawn_with_scrollback(command, settings.scrollback, move || {
+            Terminal::spawn_sized(command, settings.scrollback, rows, cols, move || {
                 wake.request_repaint()
             })
         })?;
@@ -79,6 +82,7 @@ enum Close {
     Window,
 }
 pub(crate) struct App {
+    start_initial: bool,
     tabs: Vec<Tab>,
     active: usize,
     next_id: u64,
@@ -162,7 +166,8 @@ impl App {
         } else {
             args.command
         };
-        let (tabs, active) = if !explicit && restored.as_ref().is_some_and(|s| !s.tabs.is_empty()) {
+        let restoring = !explicit && restored.as_ref().is_some_and(|s| !s.tabs.is_empty());
+        let (tabs, active) = if restoring {
             let saved = restored.as_ref().unwrap();
             (
                 saved
@@ -174,15 +179,7 @@ impl App {
                 saved.active,
             )
         } else {
-            (
-                vec![Tab::start(
-                    1,
-                    TabSpec::new(cwd, command),
-                    &settings,
-                    &cc.egui_ctx,
-                )],
-                0,
-            )
+            (vec![Tab::dormant(1, TabSpec::new(cwd, command))], 0)
         };
         let next_id = tabs.len() as u64 + 1;
         // An unreadable session is never replaced by automatic saving.
@@ -193,6 +190,7 @@ impl App {
         }
         let last_session = if explicit { None } else { restored };
         Self {
+            start_initial: !restoring,
             tabs,
             active,
             next_id,
@@ -669,6 +667,14 @@ impl eframe::App for App {
                     .inner_margin(8.0),
             )
             .show(ctx, |ui| {
+                let size = view::dimensions(ui, &self.settings);
+                ctx.data_mut(|data| data.insert_temp(egui::Id::new("terminal_grid_size"), size));
+                // Wait for the actual first layout before starting the child.
+                // Otherwise a fast TUI can cache the provisional 80-column PTY.
+                if std::mem::take(&mut self.start_initial) {
+                    let tab = &self.tabs[self.active];
+                    self.tabs[self.active] = Tab::start(tab.id, tab.spec.clone(), &self.settings, ctx);
+                }
                 let tab = &mut self.tabs[self.active];
                 if tab.terminal.is_none() && tab.error.is_none() {
                 ui.heading("Pestaña guardada");ui.label(tab.spec.cwd.display().to_string());
@@ -877,6 +883,7 @@ mod tests {
         );
         let original = TabSpec::new(dir.path().into(), vec!["original-saved-program".into()]);
         let mut app = App {
+            start_initial: false,
             tabs: vec![Tab::dormant(1, original.clone())],
             active: 0,
             next_id: 2,

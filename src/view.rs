@@ -328,6 +328,16 @@ fn position(pos: Pos2, rect: Rect, cell: Vec2, rows: u16, cols: u16) -> (u16, u1
     )
 }
 
+pub fn dimensions(ui: &mut egui::Ui, settings: &Settings) -> (u16, u16) {
+    let font = FontId::monospace(settings.font_size);
+    let width = ui.fonts_mut(|fonts| fonts.glyph_width(&font, 'M'));
+    let height = (settings.font_size * 1.3).ceil();
+    (
+        (ui.available_height() / height).floor().clamp(1.0, 200.0) as u16,
+        (ui.available_width() / width).floor().clamp(2.0, 400.0) as u16,
+    )
+}
+
 pub fn show(
     ui: &mut egui::Ui,
     terminal: &mut Terminal,
@@ -515,6 +525,29 @@ pub fn show(
                 state.selecting = false;
             }
             _ if response.has_focus() => {
+                if let Event::Key {
+                    key: egui::Key::PageUp | egui::Key::PageDown,
+                    pressed: true,
+                    modifiers,
+                    ..
+                } = &event
+                    && !modifiers.ctrl
+                    && !modifiers.alt
+                    && !modifiers.mac_cmd
+                    && !state.composing
+                {
+                    page_scroll(
+                        terminal.parser.screen_mut(),
+                        matches!(
+                            event,
+                            Event::Key {
+                                key: egui::Key::PageUp,
+                                ..
+                            }
+                        ),
+                    );
+                    continue;
+                }
                 if let Event::Key {
                     key: egui::Key::A,
                     pressed: true,
@@ -859,6 +892,16 @@ pub fn show(
     }
 }
 
+fn page_scroll(screen: &mut vt100::Screen, up: bool) {
+    let step = ((usize::from(screen.size().0) * 7 + 5) / 10).max(1);
+    let old = screen.scrollback();
+    screen.set_scrollback(if up {
+        old.saturating_add(step)
+    } else {
+        old.saturating_sub(step)
+    });
+}
+
 fn color(c: vt100::Color, default: Color32, palette: &[[u8; 3]; 16]) -> Color32 {
     match c {
         vt100::Color::Default => default,
@@ -1043,6 +1086,44 @@ mod tests {
             );
             std::thread::sleep(Duration::from_millis(20));
         }
+        for _ in 0..80 {
+            terminal.parser.process(b"history fixture\r\n");
+        }
+        terminal.generation += 1;
+        let page = |key| Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        frame(vec![page(egui::Key::PageUp)], &mut terminal, &mut state);
+        let expected = (usize::from(terminal.parser.screen().size().0) * 7 + 5) / 10;
+        assert_eq!(terminal.parser.screen().scrollback(), expected);
+        frame(vec![page(egui::Key::PageDown)], &mut terminal, &mut state);
+        assert_eq!(terminal.parser.screen().scrollback(), 0);
+    }
+
+    #[test]
+    fn page_scroll_moves_seventy_percent_and_clamps_at_history_edges() {
+        let mut parser = vt100::Parser::new(20, 80, 100);
+        for _ in 0..70 {
+            parser.process(b"line\r\n");
+        }
+        page_scroll(parser.screen_mut(), true);
+        assert_eq!(parser.screen().scrollback(), 14);
+        page_scroll(parser.screen_mut(), true);
+        assert_eq!(parser.screen().scrollback(), 28);
+        page_scroll(parser.screen_mut(), false);
+        assert_eq!(parser.screen().scrollback(), 14);
+        for _ in 0..10 {
+            page_scroll(parser.screen_mut(), true);
+        }
+        assert_eq!(parser.screen().scrollback(), parser.screen().history_rows());
+        for _ in 0..10 {
+            page_scroll(parser.screen_mut(), false);
+        }
+        assert_eq!(parser.screen().scrollback(), 0);
     }
 
     #[test]

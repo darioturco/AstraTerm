@@ -31,6 +31,9 @@ jobs:
           name: AstraTerm-${{ runner.os }}-${{ runner.arch }}
           path: |
             target/release/${{ matrix.binary }}
+            target/release/conpty.dll
+            target/release/OpenConsole.exe
+            target/release/CONPTY-LICENSE.txt
             README.md
             config.example.toml
           if-no-files-found: error
