@@ -508,9 +508,16 @@ impl eframe::App for App {
         let mut close = None;
         let mut add = false;
         let mut restart = false;
+        let mut replace_session = false;
         let mut reorder = None;
         egui::TopBottomPanel::top("tabs").show(ctx, |ui| {
-            ui.horizontal_wrapped(|ui| {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
+                if ui.add_sized([30.0, 30.0], egui::Button::new(egui::RichText::new("⚙").size(22.0)).frame(false))
+                    .on_hover_text("Configuración").clicked() {
+                    self.settings_draft = Some(self.settings.clone());
+                    self.settings_error.clear();
+                }
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center).with_main_wrap(true), |ui| {
                 if ui
                     .selectable_label(self.history.open, "Historial")
                     .on_hover_text("Mostrar/plegar conversaciones (Ctrl+Shift+H)")
@@ -540,6 +547,20 @@ impl eframe::App for App {
                         self.focus_terminal = true;
                     }
                     response.context_menu(|ui| {
+                        if !tab.running() {
+                            if let Some(terminal) = &tab.terminal { ui.label(&terminal.status); }
+                            if ui.button(if tab.terminal.is_none() { "Iniciar" } else { "Reiniciar" }).clicked() {
+                                self.active = index;
+                                restart = true;
+                                ui.close();
+                            }
+                            if ui.button("Editar comando…").clicked() {
+                                self.launcher = Some((Some(tab.id), tab.spec.clone()));
+                                self.launch_error.clear();
+                                ui.close();
+                            }
+                            ui.separator();
+                        }
                         if ui.button("Renombrar").clicked() {
                             self.rename = Some((tab.id, tab.spec.title.clone()));
                             ui.close();
@@ -560,28 +581,19 @@ impl eframe::App for App {
                     }
                     ui.separator();
                 }
-                if ui
-                    .button("Abrir…")
-                    .on_hover_text("Elegir consola o agente (Ctrl+Shift+P)")
-                    .clicked()
-                {
-                    self.launcher = Some((
-                        None,
-                        TabSpec::new(
-                            self.tabs[self.active].spec.cwd.clone(),
-                            self.settings.shell.clone(),
-                        ),
-                    ));
-                    self.launch_error.clear();
-                }
-                if ui.button("Configuración").clicked() {
-                    self.settings_draft = Some(self.settings.clone());
-                    self.settings_error.clear();
+                if !self.notice.is_empty() || self.store.as_ref().is_some_and(|store| store.blocked) {
+                    ui.menu_button("Avisos", |ui| {
+                        if !self.notice.is_empty() { ui.label(&self.notice); }
+                        if self.store.as_ref().is_some_and(|store| store.blocked) {
+                            replace_session = ui.button("Reemplazar la sesión ilegible").clicked();
+                        }
+                    });
                 }
                 add = ui
                     .button("+")
                     .on_hover_text("Nueva consola (Ctrl+Shift+T)")
                     .clicked();
+                });
             });
         });
         if let Some((from, to)) = reorder {
@@ -590,66 +602,16 @@ impl eframe::App for App {
         if ctx.input(|i| i.pointer.any_released()) {
             self.drag_tab = None;
         }
-        egui::TopBottomPanel::bottom("status").show(ctx, |ui| {
-            ui.horizontal(|ui| {
-                ui.label(
-                    self.tabs[self.active]
-                        .terminal
-                        .as_ref()
-                        .map_or("Sin iniciar", |t| &t.status),
-                );
-                if !self.tabs[self.active].running() {
-                    if ui.button("Editar comando…").clicked() {
-                        self.launcher = Some((
-                            Some(self.tabs[self.active].id),
-                            self.tabs[self.active].spec.clone(),
-                        ));
-                        self.launch_error.clear();
-                    }
-                    restart = ui
-                        .button(if self.tabs[self.active].terminal.is_none() {
-                            "Iniciar"
-                        } else {
-                            "Reiniciar"
-                        })
-                        .clicked();
+        if replace_session {
+            let snapshot = self.snapshot();
+            match self.store.as_mut().unwrap().replace_unreadable(&snapshot) {
+                Ok(()) => {
+                    self.last_session = Some(snapshot);
+                    self.notice = "Sesión guardada reemplazada".into();
                 }
-                ui.separator();
-                if !self.notice.is_empty() {
-                    ui.label(&self.notice);
-                }
-                if self.store.as_ref().is_some_and(|s| s.blocked)
-                    && ui.button("Reemplazar la sesión ilegible").clicked()
-                {
-                    let snapshot = self.snapshot();
-                    match self.store.as_mut().unwrap().replace_unreadable(&snapshot) {
-                        Ok(()) => {
-                            self.last_session = Some(snapshot);
-                            self.notice = "Sesión guardada reemplazada".into();
-                        }
-                        Err(e) => self.notice = format!("{e:#}"),
-                    }
-                }
-
-                if ui
-                    .button("Buscar")
-                    .on_hover_text("Buscar en la salida (Ctrl+F)")
-                    .clicked()
-                {
-                    self.tabs[self.active].view.open_search();
-                    self.focus_terminal = false;
-                }
-                if ui.button("Copiar").clicked()
-                    && let Some(t) = &self.tabs[self.active].terminal
-                {
-                    ctx.copy_text(self.tabs[self.active].view.copy_text(t.parser.screen()));
-                    self.focus_terminal = true;
-                }
-                let path = self.tabs[self.active].spec.cwd.display().to_string();
-                ui.add(egui::Label::new(egui::RichText::new(&path).small().weak()).truncate())
-                    .on_hover_text(path);
-            });
-        });
+                Err(error) => self.notice = format!("{error:#}"),
+            }
+        }
         if let Some(conversation) = self.history.show(ctx) {
             self.resume_conversation(conversation, ctx);
         }
