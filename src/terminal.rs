@@ -396,13 +396,16 @@ mod tests {
         use super::*;
         use std::time::{Duration, Instant};
         let exe = std::env::var_os("ASTRATERM_CLAUDE_EXE").expect("Set ASTRATERM_CLAUDE_EXE");
-        let mut command = CommandBuilder::new(exe);
-        command.cwd(
+        let spec = crate::model::TabSpec::new(
             std::env::var_os("USERPROFILE")
                 .map(std::path::PathBuf::from)
                 .unwrap()
                 .join("Desktop"),
+            vec![exe.to_string_lossy().into_owned()],
         );
+        let mut command = spec
+            .builder_with_shell(&crate::model::default_shell_command())
+            .unwrap();
         configure_claude(&mut command, true);
         let mut terminal = Terminal::spawn_sized(command, 2000, 40, 140, || {}).unwrap();
         let pump = |terminal: &mut Terminal, trace: &mut Vec<u8>, ms| {

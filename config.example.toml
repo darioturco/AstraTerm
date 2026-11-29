@@ -7,7 +7,9 @@ foreground = [220, 223, 230]
 background = [18, 20, 26]
 cursor = [240, 240, 245]
 selection = [55, 77, 110]
-# shell = ["powershell.exe", "-NoLogo"] # Windows
+# Windows default: Git Bash --login -i when installed, otherwise CMD.
+# shell = ['C:\Program Files\Git\bin\bash.exe', '--login', '-i']
+# shell = ["powershell.exe", "-NoLogo"] # Custom Windows shell
 # shell = ["/bin/bash"]                # Linux/macOS
 # font_path = "/path/to/monospace.ttf"
 # fallback_fonts = ["/path/to/cjk.ttc"]

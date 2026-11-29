@@ -52,7 +52,7 @@ impl Default for Settings {
             compact_claude: true,
             scrollback: 2000,
             max_tabs: 12,
-            shell: vec![crate::model::default_shell()],
+            shell: crate::model::default_shell_command(),
             foreground: [220, 223, 230],
             background: [18, 20, 26],
             cursor: [240, 240, 245],

@@ -51,12 +51,14 @@ impl Tab {
         let (rows, cols) = ctx
             .data(|data| data.get_temp::<(u16, u16)>(egui::Id::new("terminal_grid_size")))
             .unwrap_or((24, 80));
-        let mut terminal = spec.builder().and_then(|mut command| {
-            crate::terminal::configure_claude(&mut command, settings.compact_claude);
-            Terminal::spawn_sized(command, settings.scrollback, rows, cols, move || {
-                wake.request_repaint()
-            })
-        })?;
+        let mut terminal = spec
+            .builder_with_shell(&settings.shell)
+            .and_then(|mut command| {
+                crate::terminal::configure_claude(&mut command, settings.compact_claude);
+                Terminal::spawn_sized(command, settings.scrollback, rows, cols, move || {
+                    wake.request_repaint()
+                })
+            })?;
         terminal.parser.callbacks_mut().foreground = settings.foreground;
         terminal.parser.callbacks_mut().background = settings.background;
         Ok(Self {
