@@ -1,4 +1,5 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+mod cell_graphics;
 mod config;
 mod fonts;
 mod history;

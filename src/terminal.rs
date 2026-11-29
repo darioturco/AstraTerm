@@ -10,6 +10,19 @@ pub enum Output {
     Error(String),
 }
 
+/// Use Claude's classic renderer without changing the host environment or an
+/// explicitly inherited preference. Also covers Claude started inside a shell.
+pub fn configure_claude(command: &mut CommandBuilder, compact: bool) {
+    if compact
+        && command
+            .get_env("CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN")
+            .is_none()
+        && command.get_env("CLAUDE_CODE_NO_FLICKER").is_none()
+    {
+        command.env("CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN", "1");
+    }
+}
+
 pub struct Terminal {
     pub parser: vt100::Parser<Replies>,
     pub status: String,
@@ -373,6 +386,45 @@ impl Drop for Terminal {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn compact_claude_respects_explicit_preferences() {
+        use portable_pty::CommandBuilder;
+        let fresh = || {
+            let mut command = CommandBuilder::new("claude");
+            command.env_remove("CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN");
+            command.env_remove("CLAUDE_CODE_NO_FLICKER");
+            command
+        };
+        let mut command = fresh();
+        super::configure_claude(&mut command, true);
+        assert_eq!(
+            command.get_env("CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN"),
+            Some(std::ffi::OsStr::new("1"))
+        );
+        let mut command = fresh();
+        super::configure_claude(&mut command, false);
+        assert!(
+            command
+                .get_env("CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN")
+                .is_none()
+        );
+        for name in [
+            "CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN",
+            "CLAUDE_CODE_NO_FLICKER",
+        ] {
+            let mut command = fresh();
+            command.env(name, "0");
+            super::configure_claude(&mut command, true);
+            assert_eq!(command.get_env(name), Some(std::ffi::OsStr::new("0")));
+            if name == "CLAUDE_CODE_NO_FLICKER" {
+                assert!(
+                    command
+                        .get_env("CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN")
+                        .is_none()
+                );
+            }
+        }
+    }
     use super::*;
     #[test]
     fn attention_and_command_completion_are_explicit_terminal_signals() {

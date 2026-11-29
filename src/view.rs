@@ -46,6 +46,7 @@ impl Selection {
 struct CellPaint {
     rect: Rect,
     background: Option<Color32>,
+    blocks: Option<Vec<(Rect, Color32)>>,
     galley: Option<Arc<egui::Galley>>,
     underline: Option<Color32>,
     texture: Option<(egui::TextureHandle, Color32)>,
@@ -735,6 +736,7 @@ pub fn show(
                     fg = fg.gamma_multiply(0.6);
                 }
                 let contents = c.contents();
+                let blocks = crate::cell_graphics::blocks(contents, cell_rect, fg);
                 let texture = state.shaper.texture(
                     &ctx,
                     contents,
@@ -744,7 +746,7 @@ pub fn show(
                     ],
                     settings,
                 );
-                let galley = if contents.is_empty() || texture.is_some() {
+                let galley = if contents.is_empty() || texture.is_some() || blocks.is_some() {
                     None
                 } else {
                     let style = if c.bold() {
@@ -765,10 +767,16 @@ pub fn show(
                 } else {
                     None
                 };
-                if background.is_some() || galley.is_some() || texture.is_some() || c.underline() {
+                if background.is_some()
+                    || galley.is_some()
+                    || texture.is_some()
+                    || blocks.is_some()
+                    || c.underline()
+                {
                     state.cache.push(CellPaint {
                         rect: cell_rect,
                         background,
+                        blocks,
                         galley,
                         underline: if c.underline() { Some(fg) } else { None },
                         texture: texture.map(|(texture, colored)| {
@@ -794,6 +802,11 @@ pub fn show(
     for c in &state.cache {
         if let Some(bg) = c.background {
             painter.rect_filled(c.rect, 0.0, bg);
+        }
+        if let Some(blocks) = &c.blocks {
+            for (region, color) in blocks {
+                painter.rect_filled(*region, 0.0, *color);
+            }
         }
         if let Some(galley) = &c.galley {
             painter.with_clip_rect(c.rect.intersect(rect)).galley(

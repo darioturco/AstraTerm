@@ -11,3 +11,4 @@ selection = [55, 77, 110]
 # shell = ["/bin/bash"]                # Linux/macOS
 # font_path = "/path/to/monospace.ttf"
 # fallback_fonts = ["/path/to/cjk.ttc"]
+compact_claude = true

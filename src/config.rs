@@ -30,6 +30,7 @@ pub const ANSI: [[u8; 3]; 16] = [
 pub struct Settings {
     pub font_size: f32,
     pub notifications: bool,
+    pub compact_claude: bool,
     pub scrollback: usize,
     pub max_tabs: usize,
     pub shell: Vec<String>,
@@ -48,6 +49,7 @@ impl Default for Settings {
         Self {
             font_size: 16.0,
             notifications: true,
+            compact_claude: true,
             scrollback: 2000,
             max_tabs: 12,
             shell: vec![crate::model::default_shell()],

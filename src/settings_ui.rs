@@ -34,6 +34,11 @@ pub fn show(
                     &mut settings.notifications,
                     "Avisar si otra pestaña termina o pide atención",
                 );
+                ui.checkbox(
+                    &mut settings.compact_claude,
+                    "Claude compacto (pestañas nuevas)",
+                )
+                .on_hover_text("Usa el modo clásico de Claude: el cuadro para escribir queda junto a la conversación. Desactivá esta opción para usar su pantalla completa.");
                 ui.separator();
                 ui.label("Consola y argumentos (un campo por argumento)");
                 for arg in &mut settings.shell {

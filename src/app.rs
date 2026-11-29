@@ -48,7 +48,8 @@ impl Tab {
         ctx: &egui::Context,
     ) -> anyhow::Result<Self> {
         let wake = ctx.clone();
-        let mut terminal = spec.builder().and_then(|command| {
+        let mut terminal = spec.builder().and_then(|mut command| {
+            crate::terminal::configure_claude(&mut command, settings.compact_claude);
             Terminal::spawn_with_scrollback(command, settings.scrollback, move || {
                 wake.request_repaint()
             })

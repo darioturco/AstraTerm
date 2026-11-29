@@ -13,6 +13,11 @@ fn main() -> io::Result<()> {
     )?;
     writeln!(out, "\x1b[38;2;100;200;250mRGB color\x1b[0m")?;
     writeln!(out, "CJK:       |A界B| 日本語")?;
+    writeln!(
+        out,
+        "\x1b[38;2;217;119;87m ▐▛███▜▌\r\n▝▜█████▛▘\r\n  ▘▘ ▝▝\x1b[0m"
+    )?;
+    writeln!(out, "Blocks: ▀▁▂▃▄▅▆▇█▉▊▋▌▍▎▏▐░▒▓▔▕▖▗▘▙▚▛▜▝▞▟")?;
     writeln!(out, "Combining: |Ae\u{301}B|")?;
     writeln!(out, "Emoji:     |A🙂B|")?;
     writeln!(
