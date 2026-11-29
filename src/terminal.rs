@@ -41,14 +41,14 @@ impl Terminal {
     ) -> Result<Self> {
         command.env("TERM", "xterm-256color");
         command.env("COLORTERM", "truecolor");
-        // AgentTerm is an interactive color terminal, even when launched by a
+        // AstraTerm is an interactive color terminal, even when launched by a
         // noninteractive parent that exports NO_COLOR=1 / TERM=dumb.
         command.env_remove("NO_COLOR");
         command.env("CLICOLOR", "1");
         if command.get_env("FORCE_COLOR") == Some(std::ffi::OsStr::new("0")) {
             command.env_remove("FORCE_COLOR");
         }
-        command.env("TERM_PROGRAM", "AgentTerm");
+        command.env("TERM_PROGRAM", "AstraTerm");
         let pair = native_pty_system().openpty(PtySize {
             rows: 24,
             cols: 80,

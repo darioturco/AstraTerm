@@ -1,6 +1,6 @@
 ﻿"""Windows UI smoke. Requires Python 3.11+, Pillow and an interactive desktop.
 Uses its own isolated profile and sends keys only while its own window is foreground.
-Run: python tools/windows_smoke.py [--exe target/release/agent-term.exe]
+Run: python tools/windows_smoke.py [--exe target/release/astra-term.exe]
 """
 import argparse
 import ctypes as c
@@ -80,7 +80,7 @@ def window(pid):
         owner=w.DWORD();u.GetWindowThreadProcessId(hwnd,c.byref(owner))
         if owner.value==pid:
             title=c.create_unicode_buffer(256);u.GetWindowTextW(hwnd,title,256)
-            if title.value.startswith('AgentTerm'):found.append(hwnd)
+            if title.value.startswith('AstraTerm'):found.append(hwnd)
         return True
     u.EnumWindows(collect,0)
     return found[0] if found else None
@@ -148,7 +148,7 @@ def close(p,hwnd,running):
     p.wait(timeout=10);assert p.returncode==0
 
 def main():
-    args=argparse.ArgumentParser();args.add_argument('--exe',default='target/release/agent-term.exe');opt=args.parse_args()
+    args=argparse.ArgumentParser();args.add_argument('--exe',default='target/release/astra-term.exe');opt=args.parse_args()
     root=Path(__file__).resolve().parents[1];exe=(root/opt.exe).resolve()
     artifacts=root/'target'/'ui-smoke';artifacts.mkdir(parents=True,exist_ok=True)
     profile=artifacts/f'profile-{time.time_ns()}';profile.mkdir()

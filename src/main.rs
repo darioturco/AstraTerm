@@ -39,9 +39,14 @@ fn main() -> eframe::Result {
         }
     };
     eframe::run_native(
-        "AgentTerm",
+        "AstraTerm",
         eframe::NativeOptions {
-            viewport: egui::ViewportBuilder::default().with_inner_size([1000.0, 650.0]),
+            viewport: egui::ViewportBuilder::default()
+                .with_inner_size([1000.0, 650.0])
+                .with_icon(
+                    eframe::icon_data::from_png_bytes(include_bytes!("../assets/astraterm.png"))
+                        .expect("embedded AstraTerm icon"),
+                ),
             ..Default::default()
         },
         Box::new(move |cc| Ok(Box::new(App::new(cc, args, profile)))),

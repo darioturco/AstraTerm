@@ -1,7 +1,7 @@
 """Windows history/focus smoke using synthetic data and an isolated profile.
 
 Requires the same interactive desktop and Pillow as windows_smoke.py.
-Run: python tools/history_smoke.py --exe target/release/agent-term.exe
+Run: python tools/history_smoke.py --exe target/release/astra-term.exe
 """
 import argparse
 import json
@@ -47,7 +47,7 @@ def fixtures(root):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument('--exe', default='target/release/agent-term.exe')
+    parser.add_argument('--exe', default='target/release/astra-term.exe')
     args = parser.parse_args()
     repo = Path(__file__).resolve().parents[1]
     artifacts = repo / 'target' / 'ui-smoke' / f'history-{time.time_ns()}'

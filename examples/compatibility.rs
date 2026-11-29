@@ -1,9 +1,9 @@
 //! Visual fixture: cargo build --release --example compatibility, then launch
-//! target/release/examples/compatibility[.exe] from AgentTerm's launcher.
+//! target/release/examples/compatibility[.exe] from AstraTerm's launcher.
 use std::io::{self, Write};
 fn main() -> io::Result<()> {
     let mut out = io::stdout();
-    writeln!(out, "\x1b[2J\x1b[HAgentTerm compatibility fixture")?;
+    writeln!(out, "\x1b[2J\x1b[HAstraTerm compatibility fixture")?;
     for i in 0..16 {
         write!(out, "\x1b[48;5;{i}m  {i:02}  ")?;
     }

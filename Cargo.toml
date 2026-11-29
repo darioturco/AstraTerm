@@ -1,5 +1,5 @@
 [package]
-name = "agent-term"
+name = "astra-term"
 version = "0.3.0"
 edition = "2024"
 description = "A native terminal for working with coding agents"

@@ -112,7 +112,15 @@ pub fn profile_dir(override_dir: Option<PathBuf>) -> Result<PathBuf> {
         });
     }
     directories::BaseDirs::new()
-        .map(|dirs| dirs.config_dir().join("AgentTerm"))
+        .map(|dirs| {
+            let profile = dirs.config_dir().join("AstraTerm");
+            let legacy = dirs.config_dir().join("AgentTerm");
+            if !profile.exists() && legacy.exists() {
+                legacy
+            } else {
+                profile
+            }
+        })
         .context("Could not find user config directory; use --config-dir")
 }
 
