@@ -37,7 +37,9 @@ pub(super) fn show(history: &mut History, ctx: &egui::Context) -> Option<Convers
                 if history.loading { ui.spinner(); ui.label("Leyendo historial..."); }
             });
             let mut reset_selection = false;
-            let search = ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            // Bound the search to one row before centering its contents;
+            // otherwise the horizontal layout consumes the entire panel height.
+            let search = ui.horizontal(|ui| ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let clear = ui.small_button("×").on_hover_text("Limpiar búsqueda").clicked();
                 if clear {history.query.clear(); reset_selection = true;}
                 let response = ui.add(egui::TextEdit::singleline(&mut history.query)
@@ -47,7 +49,7 @@ pub(super) fn show(history: &mut History, ctx: &egui::Context) -> Option<Convers
                 if std::mem::take(&mut history.focus_search) || clear { response.request_focus(); }
                 reset_selection |= response.changed();
                 response
-            }).inner;
+            }).inner).inner;
             ui.horizontal_wrapped(|ui| {
                 reset_selection |= ui.selectable_value(&mut history.filter, None, "Todos").changed();
                 for agent in [Agent::Codex, Agent::Claude, Agent::OpenCode] {
@@ -119,4 +121,60 @@ pub(super) fn show(history: &mut History, ctx: &egui::Context) -> Option<Convers
         });
     history.width = panel.response.rect.width().clamp(230.0, 550.0);
     selected
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn first_conversation_is_visible_below_search_and_filters() {
+        let ctx = egui::Context::default();
+        crate::app::configure_style(&ctx);
+        let dir = tempfile::tempdir().unwrap();
+        let roots = super::super::Roots {
+            codex: dir.path().join("codex"),
+            claude: dir.path().join("claude"),
+            opencode: dir.path().join("opencode"),
+        };
+        let mut history = History::with_roots(&ctx, roots);
+        history.snapshot.conversations.push(Conversation {
+            agent: Agent::Claude,
+            id: "visible-fixture".into(),
+            title: "Visible fixture".into(),
+            cwd: Some(dir.path().into()),
+            models: vec!["test-model".into()],
+            updated_ms: 0,
+            archived: false,
+        });
+        let mut visible = false;
+        for _ in 0..3 {
+            let output = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1000.0, 650.0),
+                    )),
+                    ..Default::default()
+                },
+                |ctx| {
+                    show(&mut history, ctx);
+                },
+            );
+            visible = output.shapes.iter().any(|shape| {
+                if let egui::Shape::Text(text) = &shape.shape {
+                    let bounds = egui::Rect::from_min_size(text.pos, text.galley.size());
+                    text.galley.job.text == "Visible fixture"
+                        && shape.clip_rect.contains_rect(bounds)
+                        && bounds.bottom() < 650.0
+                } else {
+                    false
+                }
+            });
+        }
+        assert!(
+            visible,
+            "The search row must leave room for filters and conversations"
+        );
+    }
 }
