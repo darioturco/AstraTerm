@@ -81,9 +81,10 @@ pub struct State {
     shaper: crate::shaping::Shaper,
 }
 impl State {
-    pub fn copy_text(&self, screen: &vt100::Screen) -> String {
+    fn copy_text(&self, screen: &vt100::Screen) -> Option<String> {
         self.selection
-            .map_or_else(|| screen.contents(), |s| s.text(screen))
+            .map(|selection| selection.text(screen))
+            .filter(|text| !text.is_empty())
     }
 }
 #[derive(Default)]
@@ -404,7 +405,11 @@ pub fn show(
                 button,
                 pressed,
                 modifiers: m,
-            } if rect.contains(*pos) || !pressed && state.mouse_down.is_some() => {
+                // A popup owns its clicks: coordinates inside the canvas alone
+                // would let clicking Copy replace the selection behind the menu.
+            } if response.contains_pointer() && rect.contains(*pos)
+                || !pressed && (state.selecting || state.mouse_down.is_some()) =>
+            {
                 let point = position(*pos, rect, cell, rows, cols);
                 if m.ctrl && link_at(terminal.parser.screen(), point).is_some() {
                     continue;
@@ -415,7 +420,8 @@ pub fn show(
                     PointerButton::Secondary => 2,
                     _ => continue,
                 };
-                if mouse_mode != vt100::MouseProtocolMode::None && !m.shift {
+                let copy_menu = button == 2 && state.selection.is_some();
+                if mouse_mode != vt100::MouseProtocolMode::None && !m.shift && !copy_menu {
                     state.selection = None;
                     state.mouse_down = if *pressed { Some(button) } else { None };
                     let action = if *pressed {
@@ -453,7 +459,7 @@ pub fn show(
                 }
             }
             Event::PointerMoved(pos)
-                if rect.contains(*pos) || state.selecting || state.mouse_down.is_some() =>
+                if response.contains_pointer() || state.selecting || state.mouse_down.is_some() =>
             {
                 let point = position(*pos, rect, cell, rows, cols);
                 if state.selecting {
@@ -600,8 +606,9 @@ pub fn show(
                 if matches!(event, Event::Copy)
                     && (modifiers.shift || modifiers.mac_cmd || state.selection.is_some())
                 {
-                    ctx.copy_text(state.copy_text(terminal.parser.screen()));
-                    state.selection = None;
+                    if let Some(text) = state.copy_text(terminal.parser.screen()) {
+                        ctx.copy_text(text);
+                    }
                     continue;
                 }
                 if let Some(bytes) = encode(
@@ -618,7 +625,11 @@ pub fn show(
             _ => {}
         }
     }
-    if enabled && (mouse_mode == vt100::MouseProtocolMode::None || modifiers.shift) {
+    if enabled
+        && (mouse_mode == vt100::MouseProtocolMode::None
+            || modifiers.shift
+            || state.selection.is_some())
+    {
         if response.double_clicked()
             && let Some(pos) = response.interact_pointer_pos()
         {
@@ -640,8 +651,16 @@ pub fn show(
             state.word_selection = true;
         }
         response.context_menu(|ui| {
-            if ui.button("Copiar (Ctrl+Shift+C)").clicked() {
-                ctx.copy_text(state.copy_text(terminal.parser.screen()));
+            if ui
+                .add_enabled(
+                    state.selection.is_some(),
+                    egui::Button::new("Copiar (Ctrl+Shift+C)"),
+                )
+                .clicked()
+            {
+                if let Some(text) = state.copy_text(terminal.parser.screen()) {
+                    ctx.copy_text(text);
+                }
                 ui.close();
             }
             if ui.button("Pegar (Ctrl+Shift+V)").clicked() {
@@ -925,6 +944,156 @@ fn color(c: vt100::Color, default: Color32, palette: &[[u8; 3]; 16]) -> Color32 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    struct CopyHarness {
+        ctx: egui::Context,
+        terminal: Terminal,
+        state: State,
+        time: f64,
+    }
+    impl CopyHarness {
+        fn new() -> Self {
+            #[cfg(windows)]
+            let command = portable_pty::CommandBuilder::new("cmd.exe");
+            #[cfg(not(windows))]
+            let command = portable_pty::CommandBuilder::new("/bin/sh");
+            let ctx = egui::Context::default();
+            ctx.set_fonts(crate::fonts::basic_definitions());
+            let mut harness = Self {
+                ctx,
+                terminal: Terminal::spawn(command, || {}).unwrap(),
+                state: State::default(),
+                time: 0.0,
+            };
+            harness.frame(vec![], egui::Modifiers::NONE);
+            harness
+                .terminal
+                .parser
+                .process(b"\x1b[2J\x1b[Hbefore SELECTED after\r\nSECOND LINE");
+            harness.terminal.generation += 1;
+            harness.frame(vec![], egui::Modifiers::NONE);
+            harness
+        }
+        fn frame(&mut self, events: Vec<Event>, modifiers: egui::Modifiers) -> egui::FullOutput {
+            self.time += 0.5;
+            self.ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(640.0, 400.0))),
+                    focused: true,
+                    time: Some(self.time),
+                    modifiers,
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        show(
+                            ui,
+                            &mut self.terminal,
+                            false,
+                            &Settings::default(),
+                            true,
+                            &mut self.state,
+                        );
+                    });
+                },
+            )
+        }
+        fn pointer(&mut self, pos: Pos2, button: PointerButton, pressed: bool) -> egui::FullOutput {
+            self.frame(
+                vec![
+                    Event::PointerMoved(pos),
+                    Event::PointerButton {
+                        pos,
+                        button,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+                egui::Modifiers::NONE,
+            )
+        }
+        fn select_word_by_drag(&mut self) {
+            let key = self.state.cache_key.as_ref().unwrap();
+            let start = key.rect.min + Vec2::new(7.2 * key.cell.x, 0.5 * key.cell.y);
+            let end = key.rect.min + Vec2::new(14.8 * key.cell.x, 0.5 * key.cell.y);
+            self.pointer(start, PointerButton::Primary, true);
+            self.frame(vec![Event::PointerMoved(end)], egui::Modifiers::NONE);
+            self.pointer(end, PointerButton::Primary, false);
+            assert_eq!(
+                self.state
+                    .selection
+                    .unwrap()
+                    .text(self.terminal.parser.screen()),
+                "SELECTED"
+            );
+        }
+    }
+    fn copied(output: &egui::FullOutput) -> Vec<&str> {
+        output
+            .platform_output
+            .commands
+            .iter()
+            .filter_map(|command| {
+                if let egui::OutputCommand::CopyText(text) = command {
+                    Some(text.as_str())
+                } else {
+                    None
+                }
+            })
+            .collect()
+    }
+
+    #[test]
+    fn copy_menu_click_preserves_drag_selection_and_copies_only_that_text() {
+        let mut harness = CopyHarness::new();
+        harness.select_word_by_drag();
+        let menu_pos = harness.state.cache_key.as_ref().unwrap().rect.min + Vec2::new(230.0, 80.0);
+        harness.pointer(menu_pos, PointerButton::Secondary, true);
+        harness.pointer(menu_pos, PointerButton::Secondary, false);
+        let output = harness.frame(vec![], egui::Modifiers::NONE);
+        let button = output
+            .shapes
+            .iter()
+            .find_map(|shape| {
+                if let egui::Shape::Text(text) = &shape.shape
+                    && text.galley.job.text.starts_with("Copiar (")
+                {
+                    Some(text.pos + text.galley.size() * 0.5)
+                } else {
+                    None
+                }
+            })
+            .expect("Copy context-menu button");
+        harness.pointer(button, PointerButton::Primary, true);
+        let output = harness.pointer(button, PointerButton::Primary, false);
+        assert_eq!(copied(&output), ["SELECTED"]);
+        assert_eq!(
+            harness
+                .state
+                .selection
+                .unwrap()
+                .text(harness.terminal.parser.screen()),
+            "SELECTED"
+        );
+    }
+
+    #[test]
+    fn copy_shortcut_without_selection_does_not_copy_the_screen() {
+        let mut harness = CopyHarness::new();
+        let modifiers = egui::Modifiers {
+            ctrl: true,
+            command: true,
+            shift: true,
+            ..Default::default()
+        };
+        assert!(copied(&harness.frame(vec![Event::Copy], modifiers)).is_empty());
+        harness.select_word_by_drag();
+        for _ in 0..2 {
+            let output = harness.frame(vec![Event::Copy], modifiers);
+            assert_eq!(copied(&output), ["SELECTED"]);
+        }
+    }
     #[test]
     fn word_selection_and_links_use_cells_after_wide_unicode() {
         let mut parser = vt100::Parser::new(3, 80, 10);
