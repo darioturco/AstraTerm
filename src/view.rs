@@ -61,6 +61,7 @@ struct CacheKey {
     settings: Settings,
     scale: f32,
     search_revision: u64,
+    font_revision: u64,
 }
 #[derive(Default)]
 pub struct State {
@@ -103,6 +104,12 @@ impl State {
     pub fn open_search(&mut self) {
         self.search.open = true;
         self.search.focus = true;
+    }
+    pub fn toggle_search(&mut self) -> bool {
+        self.search.open = !self.search.open;
+        self.search.focus = self.search.open;
+        self.search.revision += 1;
+        self.search.open
     }
     fn select_all(&mut self, screen: &vt100::Screen) {
         self.selection = Some(Selection {
@@ -619,7 +626,7 @@ pub fn show(
                 ) {
                     terminal.parser.screen_mut().set_scrollback(0);
                     state.selection = None;
-                    terminal.send(bytes);
+                    terminal.send_user(bytes);
                 }
             }
             _ => {}
@@ -730,6 +737,10 @@ pub fn show(
         settings: settings.clone(),
         scale: ctx.pixels_per_point(),
         search_revision: state.search.revision,
+        font_revision: ctx.data(|data| {
+            data.get_temp::<u64>(egui::Id::new("font_revision"))
+                .unwrap_or(0)
+        }),
     };
     let synchronized = terminal.parser.callbacks().synchronized;
     if synchronized && state.sync_since.is_none() {
@@ -741,7 +752,10 @@ pub fn show(
     let hold = state
         .sync_since
         .is_some_and(|t| t.elapsed() < Duration::from_millis(200))
-        && state.cache_key.is_some();
+        && state
+            .cache_key
+            .as_ref()
+            .is_some_and(|cached| cached.font_revision == key.font_revision);
     if !hold && state.cache_key.as_ref() != Some(&key) {
         state.cache.clear();
         let painter = ui.painter();
@@ -944,6 +958,18 @@ fn color(c: vt100::Color, default: Color32, palette: &[[u8; 3]; 16]) -> Color32 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn toggling_search_closes_it_and_preserves_query_for_next_open() {
+        let mut state = State::default();
+        assert!(state.toggle_search());
+        state.search.query = "Claude".into();
+        assert!(!state.toggle_search());
+        assert!(!state.search.focus);
+        assert!(state.toggle_search());
+        assert!(state.search.focus);
+        assert_eq!(state.search.query, "Claude");
+    }
 
     struct CopyHarness {
         ctx: egui::Context,

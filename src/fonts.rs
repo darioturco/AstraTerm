@@ -3,6 +3,89 @@ use anyhow::{Context, Result, ensure};
 use eframe::egui::{FontData, FontDefinitions, FontFamily};
 use std::path::{Path, PathBuf};
 
+pub struct InstalledFont {
+    pub name: String,
+    pub path: PathBuf,
+}
+
+pub fn installed_monospace() -> &'static [InstalledFont] {
+    static FONTS: std::sync::OnceLock<Vec<InstalledFont>> = std::sync::OnceLock::new();
+    FONTS.get_or_init(|| {
+        let mut dirs = Vec::new();
+        #[cfg(windows)]
+        {
+            if let Some(root) = std::env::var_os("WINDIR") {
+                dirs.push(PathBuf::from(root).join("Fonts"));
+            }
+            if let Some(root) = std::env::var_os("LOCALAPPDATA") {
+                dirs.push(PathBuf::from(root).join("Microsoft/Windows/Fonts"));
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            dirs.extend([
+                PathBuf::from("/usr/share/fonts"),
+                PathBuf::from("/System/Library/Fonts"),
+                PathBuf::from("/Library/Fonts"),
+            ]);
+            if let Some(home) = std::env::var_os("HOME") {
+                dirs.push(PathBuf::from(home).join(".local/share/fonts"));
+            }
+        }
+        let mut fonts = Vec::new();
+        // Bounded traversal; do not follow directory symlinks.
+        while let Some(dir) = dirs.pop() {
+            let Ok(entries) = std::fs::read_dir(dir) else {
+                continue;
+            };
+            for entry in entries.flatten().take(4096) {
+                let Ok(kind) = entry.file_type() else {
+                    continue;
+                };
+                let path = entry.path();
+                if kind.is_dir() {
+                    dirs.push(path);
+                    continue;
+                }
+                if !kind.is_file()
+                    || !path.extension().is_some_and(|ext| {
+                        matches!(
+                            ext.to_string_lossy().to_ascii_lowercase().as_str(),
+                            "ttf" | "otf" | "ttc"
+                        )
+                    })
+                {
+                    continue;
+                }
+                let Ok(bytes) = read_limited(&path, 64 * 1024 * 1024) else {
+                    continue;
+                };
+                let Ok(face) = ttf_parser::Face::parse(&bytes, 0) else {
+                    continue;
+                };
+                if !face.is_monospaced() {
+                    continue;
+                }
+                let name = face
+                    .names()
+                    .into_iter()
+                    .filter(|name| name.name_id == ttf_parser::name_id::FULL_NAME)
+                    .find_map(|name| name.to_string())
+                    .unwrap_or_else(|| {
+                        path.file_stem()
+                            .unwrap_or_default()
+                            .to_string_lossy()
+                            .into_owned()
+                    });
+                fonts.push(InstalledFont { name, path });
+            }
+        }
+        fonts.sort_by_key(|font| font.name.to_lowercase());
+        fonts.dedup_by(|a, b| a.path == b.path);
+        fonts
+    })
+}
+
 pub fn basic_definitions() -> FontDefinitions {
     let mut fonts = FontDefinitions::default();
     for style in ["bold", "italic"] {

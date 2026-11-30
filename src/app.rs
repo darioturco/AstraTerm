@@ -77,6 +77,16 @@ impl Tab {
     fn running(&self) -> bool {
         self.terminal.as_ref().is_some_and(|t| t.running)
     }
+    fn needs_close_confirmation(&self, shell: &[String]) -> bool {
+        self.running() && self.has_activity(shell)
+    }
+    fn has_activity(&self, shell: &[String]) -> bool {
+        self.terminal.as_ref().is_some_and(|terminal| {
+            terminal.user_input
+                || self.spec.command != shell
+                || terminal.parser.callbacks().command_running == Some(true)
+        })
+    }
 }
 #[derive(Clone, Copy)]
 enum Close {
@@ -330,7 +340,13 @@ impl App {
     fn close(&mut self, what: Close, ctx: &egui::Context) {
         match what {
             Close::Window => {
-                if !self.discard_session && !self.save_session(true) {
+                if !self.discard_session
+                    && !self.save_session(true)
+                    && self
+                        .tabs
+                        .iter()
+                        .any(|tab| tab.has_activity(&self.settings.shell))
+                {
                     self.save_failed = true;
                     self.closing = Some(Close::Window);
                     return;
@@ -361,12 +377,15 @@ impl App {
     }
     fn request_close(&mut self, what: Close, ctx: &egui::Context) {
         let running = match what {
-            Close::Window => self.tabs.iter().any(Tab::running),
+            Close::Window => self
+                .tabs
+                .iter()
+                .any(|tab| tab.needs_close_confirmation(&self.settings.shell)),
             Close::Tab(id) => self
                 .tabs
                 .iter()
                 .find(|t| t.id == id)
-                .is_some_and(Tab::running),
+                .is_some_and(|tab| tab.needs_close_confirmation(&self.settings.shell)),
         };
         if running {
             self.closing = Some(what);
@@ -450,8 +469,7 @@ impl App {
                     self.focus_terminal = false;
                 }
                 7 => {
-                    self.tabs[self.active].view.open_search();
-                    self.focus_terminal = false;
+                    self.focus_terminal = !self.tabs[self.active].view.toggle_search();
                 }
                 8 => self.move_tab(self.active, self.active.saturating_sub(1)),
                 9 => self.move_tab(self.active, (self.active + 1).min(self.tabs.len() - 1)),
@@ -521,7 +539,7 @@ impl eframe::App for App {
                 }
                 ui.with_layout(egui::Layout::left_to_right(egui::Align::Center).with_main_wrap(true), |ui| {
                 if ui
-                    .selectable_label(self.history.open, "Historial")
+                    .add_sized([92.0, 28.0], egui::Button::new("Historial").selected(self.history.open))
                     .on_hover_text("Mostrar/plegar conversaciones (Ctrl+Shift+H)")
                     .clicked()
                 {
@@ -583,14 +601,6 @@ impl eframe::App for App {
                     }
                     ui.separator();
                 }
-                if !self.notice.is_empty() || self.store.as_ref().is_some_and(|store| store.blocked) {
-                    ui.menu_button("Avisos", |ui| {
-                        if !self.notice.is_empty() { ui.label(&self.notice); }
-                        if self.store.as_ref().is_some_and(|store| store.blocked) {
-                            replace_session = ui.button("Reemplazar la sesión ilegible").clicked();
-                        }
-                    });
-                }
                 add = ui
                     .button("+")
                     .on_hover_text("Nueva consola (Ctrl+Shift+T)")
@@ -603,16 +613,6 @@ impl eframe::App for App {
         }
         if ctx.input(|i| i.pointer.any_released()) {
             self.drag_tab = None;
-        }
-        if replace_session {
-            let snapshot = self.snapshot();
-            match self.store.as_mut().unwrap().replace_unreadable(&snapshot) {
-                Ok(()) => {
-                    self.last_session = Some(snapshot);
-                    self.notice = "Sesión guardada reemplazada".into();
-                }
-                Err(error) => self.notice = format!("{error:#}"),
-            }
         }
         if let Some(conversation) = self.history.show(ctx) {
             self.resume_conversation(conversation, ctx);
@@ -681,33 +681,40 @@ impl eframe::App for App {
             self.focus_terminal = true;
         }
         if let Some(what) = self.closing {
-            egui::Modal::new(egui::Id::new("close_confirmation")).show(ctx, |ui| {
-                ui.heading(if self.save_failed {
-                    "¿Cerrar sin guardar la disposición?"
-                } else {
-                    "¿Cerrar los procesos activos?"
-                });
-                ui.label(if self.save_failed {
-                    self.notice.as_str()
-                } else {
-                    "Se cerrarán la consola y los programas de esta pestaña o ventana."
-                });
-                ui.horizontal(|ui| {
-                    if ui.button("Cancelar").clicked() || ui.input(|i| i.key_pressed(Key::Escape)) {
-                        self.save_failed = false;
-                        self.closing = None;
-                        self.focus_terminal = true;
+            let title = if let Close::Tab(id) = what {
+                self.tabs
+                    .iter()
+                    .find(|tab| tab.id == id)
+                    .map(|tab| tab.spec.title.as_str())
+            } else {
+                None
+            };
+            let scope = if matches!(what, Close::Window) || self.tabs.len() == 1 {
+                crate::close_ui::Scope::Window {
+                    tabs: self.tabs.len(),
+                    active: self
+                        .tabs
+                        .iter()
+                        .filter(|tab| tab.needs_close_confirmation(&self.settings.shell))
+                        .count(),
+                }
+            } else {
+                crate::close_ui::Scope::Tab(title.unwrap_or(""))
+            };
+            match crate::close_ui::show(ctx, scope, self.save_failed, &self.notice) {
+                Some(crate::close_ui::Action::Cancel) => {
+                    self.save_failed = false;
+                    self.closing = None;
+                    self.focus_terminal = true;
+                }
+                Some(crate::close_ui::Action::Confirm) => {
+                    if self.save_failed {
+                        self.discard_session = true;
                     }
-                    if ui.button("Cerrar (Ctrl+Enter)").clicked()
-                        || ui.input(|i| i.modifiers.ctrl && i.key_pressed(Key::Enter))
-                    {
-                        if self.save_failed {
-                            self.discard_session = true;
-                        }
-                        self.close(what, ctx);
-                    }
-                });
-            });
+                    self.close(what, ctx);
+                }
+                None => {}
+            }
         }
         if let Some((id, mut title)) = self.rename.take() {
             let mut done = false;
@@ -733,9 +740,19 @@ impl eframe::App for App {
             }
         }
         if let Some(mut draft) = self.settings_draft.take() {
-            let action =
-                settings_ui::show(ctx, &mut draft, &self.config_path, &self.settings_error);
+            let action = settings_ui::show(
+                ctx,
+                &mut draft,
+                &self.config_path,
+                &self.settings_error,
+                &self.notice,
+                self.store.as_ref().is_some_and(|store| store.blocked),
+            );
             match action {
+                Some(settings_ui::Action::ReplaceSession) => {
+                    replace_session = true;
+                    self.settings_draft = Some(draft);
+                }
                 Some(settings_ui::Action::Cancel) => self.focus_terminal = true,
                 Some(settings_ui::Action::Save) => {
                     let result = draft
@@ -774,6 +791,16 @@ impl eframe::App for App {
                     self.settings_draft = Some(draft);
                 }
                 None => self.settings_draft = Some(draft),
+            }
+        }
+        if replace_session {
+            let snapshot = self.snapshot();
+            match self.store.as_mut().unwrap().replace_unreadable(&snapshot) {
+                Ok(()) => {
+                    self.last_session = Some(snapshot);
+                    self.notice = "Sesión guardada reemplazada".into();
+                }
+                Err(error) => self.notice = format!("{error:#}"),
             }
         }
         if let Some((target, mut draft)) = self.launcher.take() {
@@ -831,6 +858,36 @@ impl eframe::App for App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn untouched_shell_closes_without_confirmation_but_input_and_commands_are_protected() {
+        let ctx = egui::Context::default();
+        let dir = tempfile::tempdir().unwrap();
+        #[cfg(windows)]
+        let command = vec!["cmd.exe".to_owned()];
+        #[cfg(not(windows))]
+        let command = vec!["/bin/sh".to_owned()];
+        let settings = Settings {
+            shell: command.clone(),
+            ..Default::default()
+        };
+        let mut tab = Tab::start(1, TabSpec::new(dir.path().into(), command), &settings, &ctx);
+        assert!(tab.running());
+        assert!(!tab.needs_close_confirmation(&settings.shell));
+        tab.terminal
+            .as_mut()
+            .unwrap()
+            .parser
+            .process(b"Welcome\x1b]0;Shell title\x07");
+        assert!(!tab.needs_close_confirmation(&settings.shell));
+        tab.spec.command.push("custom-program".into());
+        assert!(tab.needs_close_confirmation(&settings.shell));
+        tab.spec.command.pop();
+        tab.terminal.as_mut().unwrap().send_user(b"x".to_vec());
+        assert!(tab.needs_close_confirmation(&settings.shell));
+        tab.terminal.as_mut().unwrap().running = false;
+        assert!(!tab.needs_close_confirmation(&settings.shell));
+    }
 
     #[test]
     fn failed_launch_limits_and_stale_targets_preserve_existing_layout() {
@@ -912,5 +969,10 @@ mod tests {
             "missing-folder-session"
         );
         assert!(app.launch_error.contains("carpeta"));
+        // Another window can own the profile lock. With no console activity,
+        // even an unavailable session store must not introduce a close dialog.
+        app.close(Close::Window, &ctx);
+        assert!(app.allow_close);
+        assert!(app.closing.is_none());
     }
 }

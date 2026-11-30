@@ -35,6 +35,7 @@ pub struct Terminal {
     pending_bytes: usize,
     pub generation: u64,
     pub running: bool,
+    pub user_input: bool,
     pub last_output: Option<std::time::Instant>,
     tree: Option<crate::process_tree::ProcessTree>,
 }
@@ -133,6 +134,7 @@ impl Terminal {
             pending_bytes: 0,
             generation: 0,
             running: true,
+            user_input: false,
             last_output: None,
             tree: Some(tree),
         })
@@ -178,6 +180,11 @@ impl Terminal {
             self.pending_input.clear();
             self.pending_bytes = 0;
         }
+    }
+
+    pub fn send_user(&mut self, bytes: Vec<u8>) {
+        self.user_input |= !bytes.is_empty();
+        self.send(bytes);
     }
 
     pub fn send(&mut self, bytes: Vec<u8>) {
