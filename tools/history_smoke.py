@@ -43,11 +43,11 @@ def fixtures(root):
     os.environ.update(CODEX_HOME=str(codex), CLAUDE_CONFIG_DIR=str(claude),
                       XDG_DATA_HOME=str(root / 'data'))
     os.environ.pop('OPENCODE_DB', None)
-    binary = root / 'bin'
-    binary.mkdir()
+    # cmd searches its cwd first. portable-pty rebuilds PATH from the Windows
+    # registry, so a process-only PATH override cannot reliably isolate a shim.
+    binary = root
     (binary / 'opencode.cmd').write_text(
         '@echo off\n> "%~dp0resume.txt" echo %*\ncmd.exe /D /Q\n', encoding='utf-8')
-    os.environ['PATH'] = str(binary) + os.pathsep + os.environ['PATH']
 
 
 def main():
@@ -60,6 +60,8 @@ def main():
     fixtures(artifacts / 'fixtures')
     profile = artifacts / 'profile'
     profile.mkdir()
+    # Preserve the synthetic PATH instead of loading the user's Git Bash profile.
+    (profile / 'config.toml').write_text('shell=["cmd.exe","/D","/Q"]\n', encoding='utf-8')
     session = profile / 'session.toml'
     session.write_text('version = 1\nactive = 0\ntabs = []\n[layout]\nhistory_open = false\nhistory_width = 410\n', encoding='utf-8')
 
@@ -83,7 +85,8 @@ def main():
         ui.text(hwnd, 'opencode')
         ui.capture(hwnd, artifacts / 'search.png')
         ui.chord(hwnd, 0x0D)  # Enter starts our synthetic agent directly.
-        marker = artifacts / 'fixtures' / 'bin' / 'resume.txt'
+        ui.capture(hwnd, artifacts / 'resume-start.png')
+        marker = artifacts / 'fixtures' / 'resume.txt'
         ui.wait_until(marker.exists)
         assert marker.read_text().strip() == '--session demo-opencode'
         ui.capture(hwnd, artifacts / 'resume.png')

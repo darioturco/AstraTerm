@@ -17,6 +17,20 @@ pub struct Session {
     pub tabs: Vec<TabSpec>,
     #[serde(default)]
     pub layout: Layout,
+    /// Empty in version-1 files written before multiple windows were supported.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub windows: Vec<SavedWindow>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SavedWindow {
+    pub tabs: Vec<usize>,
+    pub active: usize,
+    pub layout: Layout,
+    pub position: Option<[i32; 2]>,
+    pub size: [u16; 2],
+    pub maximized: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -36,11 +50,49 @@ impl Default for Layout {
 impl Session {
     fn validate(&self) -> Result<()> {
         ensure!(
-            self.version == 1,
+            matches!(self.version, 1 | 2),
             "Unsupported session version {}",
             self.version
         );
-        ensure!(self.tabs.len() <= 12, "Session exceeds 12 tabs");
+        ensure!(self.windows.len() <= 32, "Session exceeds 32 windows");
+        ensure!(self.tabs.len() <= 384, "Session exceeds 384 tabs");
+        if self.windows.is_empty() {
+            ensure!(self.tabs.len() <= 12, "Session exceeds 12 tabs");
+        } else {
+            let mut seen = vec![false; self.tabs.len()];
+            for window in &self.windows {
+                ensure!(
+                    !window.tabs.is_empty() && window.tabs.len() <= 12,
+                    "Invalid window tabs"
+                );
+                ensure!(
+                    window.active < window.tabs.len(),
+                    "Invalid window active tab"
+                );
+                ensure!(
+                    (230..=550).contains(&window.layout.history_width),
+                    "Invalid window history width"
+                );
+                ensure!(
+                    window.size.iter().all(|size| (200..=16384).contains(size)),
+                    "Invalid window size"
+                );
+                ensure!(
+                    window
+                        .position
+                        .is_none_or(|p| p.iter().all(|v| (-100_000..=100_000).contains(v))),
+                    "Invalid window position"
+                );
+                for &tab in &window.tabs {
+                    ensure!(
+                        tab < seen.len() && !seen[tab],
+                        "Duplicate or missing window tab"
+                    );
+                    seen[tab] = true;
+                }
+            }
+            ensure!(seen.iter().all(|seen| *seen), "Unassigned window tab");
+        }
         ensure!(
             (230..=550).contains(&self.layout.history_width),
             "Invalid history panel width"
@@ -137,6 +189,7 @@ mod tests {
     fn sample() -> Session {
         Session {
             version: 1,
+            windows: Vec::new(),
             active: 0,
             layout: Layout::default(),
             tabs: vec![TabSpec::new(
@@ -193,5 +246,47 @@ mod tests {
         );
         assert!(spec.for_session().command.is_empty());
         assert_eq!(spec.command.len(), 2);
+    }
+
+    #[test]
+    fn multiwindow_layout_rejects_duplicate_missing_and_invalid_tab_assignments() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Store::acquire(dir.path()).unwrap();
+        let mut session = sample();
+        session.version = 2;
+        session.tabs.push(session.tabs[0].clone());
+        let window = SavedWindow {
+            tabs: vec![0],
+            active: 0,
+            layout: Layout::default(),
+            position: Some([-1920, 0]),
+            size: [1000, 650],
+            maximized: false,
+        };
+        session.windows = vec![
+            window.clone(),
+            SavedWindow {
+                tabs: vec![1],
+                ..window
+            },
+        ];
+        store.save(&session).unwrap();
+        assert_eq!(store.load().unwrap(), Some(session.clone()));
+        for indices in [vec![0], vec![2], vec![]] {
+            let mut invalid = session.clone();
+            invalid.windows[1].tabs = indices;
+            assert!(store.save(&invalid).is_err());
+        }
+        let mut missing = session.clone();
+        missing.windows.pop();
+        assert!(store.save(&missing).is_err());
+        let mut invalid = session.clone();
+        invalid.windows[1].active = 1;
+        assert!(store.save(&invalid).is_err());
+        assert_eq!(
+            store.load().unwrap(),
+            Some(session),
+            "Rejected layouts must not replace the saved session"
+        );
     }
 }

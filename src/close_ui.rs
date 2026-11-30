@@ -17,10 +17,10 @@ pub fn show(
     notice: &str,
 ) -> Option<Action> {
     let mut action = None;
-    egui::Modal::new(egui::Id::new("close_confirmation")).show(ctx, |ui| {
+    egui::Modal::new(egui::Id::new((ctx.viewport_id(), "close_confirmation"))).show(ctx, |ui| {
         ui.set_width(430.0);
         let window = matches!(scope, Scope::Window { .. });
-        ui.heading(if save_failed { "¿Cerrar sin guardar la disposición?" } else if window { "¿Cerrar AstraTerm?" } else { "¿Cerrar esta pestaña?" });
+        ui.heading(if save_failed { "¿Cerrar sin guardar la disposición?" } else if window { "¿Cerrar esta ventana?" } else { "¿Cerrar esta pestaña?" });
         ui.add_space(8.0);
         if save_failed {
             ui.label("No se pudo guardar la disposición. Si cerrás ahora, no se conservarán los últimos cambios de las pestañas.");
@@ -44,7 +44,7 @@ pub fn show(
             let cancel = ui.add_sized([120.0, 32.0], egui::Button::new("Cancelar"));
             if ui.memory(|memory| memory.focused().is_none()) { cancel.request_focus(); }
             if cancel.clicked() || cancel_enter || ui.input(|i| i.key_pressed(Key::Escape)) { action = Some(Action::Cancel); }
-            let label = if save_failed { "Cerrar sin guardar" } else if window { "Cerrar todas y salir" } else { "Cerrar pestaña" };
+            let label = if save_failed { "Cerrar sin guardar" } else if window { "Cerrar esta ventana" } else { "Cerrar pestaña" };
             if ui.add_sized([175.0, 32.0], egui::Button::new(label).fill(egui::Color32::from_rgb(115, 43, 48)))
                 .on_hover_text("Confirmar cierre (Ctrl+Enter)").clicked()
                 || ui.input_mut(|i| i.consume_key(egui::Modifiers::CTRL, Key::Enter)) {

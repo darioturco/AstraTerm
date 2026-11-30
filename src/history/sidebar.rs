@@ -22,7 +22,7 @@ pub(super) fn show(history: &mut History, ctx: &egui::Context) -> Option<Convers
         return None;
     }
     let mut selected = None;
-    let panel = egui::SidePanel::left("conversation_history")
+    let panel = egui::SidePanel::left(egui::Id::new((ctx.viewport_id(), "conversation_history")))
         .resizable(true).default_width(history.width).width_range(230.0..=550.0)
         .show(ctx, |ui| {
             ui.horizontal(|ui| {

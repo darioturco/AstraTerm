@@ -21,7 +21,8 @@ mod unicode_tests;
 mod view;
 use eframe::egui;
 mod app;
-use app::App;
+mod instance;
+use app::Desktop;
 
 #[derive(Parser)]
 #[command(version, about = "Native tabbed terminal")]
@@ -44,6 +45,28 @@ fn main() -> eframe::Result {
             std::process::exit(1);
         }
     };
+    let initial_cwd = std::env::current_dir().unwrap_or_else(|_| profile.clone());
+    let launch = instance::Launch {
+        cwd: args.cwd.as_ref().map_or_else(
+            || initial_cwd.clone(),
+            |cwd| {
+                if cwd.is_absolute() {
+                    cwd.clone()
+                } else {
+                    initial_cwd.join(cwd)
+                }
+            },
+        ),
+        command: args.command.clone(),
+    };
+    let instance = match instance::start(&profile, launch) {
+        Ok(instance::Startup::Forwarded) => return Ok(()),
+        Ok(instance::Startup::Owner(instance)) => instance,
+        Err(error) => {
+            eprintln!("{error:#}");
+            std::process::exit(1);
+        }
+    };
     eframe::run_native(
         "AstraTerm",
         eframe::NativeOptions {
@@ -55,6 +78,6 @@ fn main() -> eframe::Result {
                 ),
             ..Default::default()
         },
-        Box::new(move |cc| Ok(Box::new(App::new(cc, args, profile)))),
+        Box::new(move |cc| Ok(Box::new(Desktop::new(cc, args, profile, instance)))),
     )
 }

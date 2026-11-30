@@ -1,3 +1,6 @@
+mod desktop;
+pub(crate) use desktop::Desktop;
+
 use crate::{
     Args, config::Settings, fonts, history, launch_ui, model::TabSpec, session, settings_ui,
     terminal::Terminal, view,
@@ -48,8 +51,9 @@ impl Tab {
         ctx: &egui::Context,
     ) -> anyhow::Result<Self> {
         let wake = ctx.clone();
+        let grid_id = egui::Id::new((ctx.viewport_id(), "terminal_grid_size"));
         let (rows, cols) = ctx
-            .data(|data| data.get_temp::<(u16, u16)>(egui::Id::new("terminal_grid_size")))
+            .data(|data| data.get_temp::<(u16, u16)>(grid_id))
             .unwrap_or((24, 80));
         let mut terminal = spec
             .builder_with_shell(&settings.shell)
@@ -94,6 +98,15 @@ enum Close {
     Window,
 }
 pub(crate) struct App {
+    managed: bool,
+    session_blocked: bool,
+    replace_session_requested: bool,
+    new_window: bool,
+    detach_tab: Option<u64>,
+    bar_rect: egui::Rect,
+    tab_rects: Vec<(u64, egui::Rect)>,
+    drop_index: Option<usize>,
+    dragging: bool,
     start_initial: bool,
     tabs: Vec<Tab>,
     active: usize,
@@ -201,6 +214,15 @@ impl App {
         }
         let last_session = if explicit { None } else { restored };
         Self {
+            managed: false,
+            session_blocked: false,
+            replace_session_requested: false,
+            new_window: false,
+            detach_tab: None,
+            bar_rect: egui::Rect::NOTHING,
+            tab_rects: Vec::new(),
+            drop_index: None,
+            dragging: false,
             start_initial: !restoring,
             tabs,
             active,
@@ -228,6 +250,7 @@ impl App {
     fn snapshot(&self) -> session::Session {
         session::Session {
             version: 1,
+            windows: Vec::new(),
             active: self.active,
             tabs: self.tabs.iter().map(|t| t.spec.for_session()).collect(),
             layout: session::Layout {
@@ -301,6 +324,9 @@ impl App {
         self.focus_terminal = true;
     }
     fn save_session(&mut self, force: bool) -> bool {
+        if self.managed {
+            return true;
+        }
         let snapshot = self.snapshot();
         if self.last_session.as_ref() == Some(&snapshot)
             || !force && self.last_save.elapsed() < std::time::Duration::from_secs(1)
@@ -353,7 +379,9 @@ impl App {
                     return;
                 }
                 self.allow_close = true;
-                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                if !self.managed {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                }
             }
             Close::Tab(id) => {
                 if self.tabs.len() == 1 {
@@ -483,8 +511,8 @@ impl App {
         }
     }
 }
-impl eframe::App for App {
-    fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
+impl App {
+    fn show(&mut self, ctx: &egui::Context) {
         if ctx.input(|i| i.viewport().close_requested()) && !self.allow_close {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             self.request_close(Close::Window, ctx);
@@ -522,7 +550,9 @@ impl eframe::App for App {
             }
         }
         self.history.poll();
-        self.shortcuts(ctx);
+        if ctx.input(|i| i.focused) && !self.dragging {
+            self.shortcuts(ctx);
+        }
         if self.tabs.is_empty() {
             return;
         }
@@ -531,7 +561,8 @@ impl eframe::App for App {
         let mut restart = false;
         let mut replace_session = false;
         let mut reorder = None;
-        egui::TopBottomPanel::top("tabs").show(ctx, |ui| {
+        self.tab_rects.clear();
+        let tab_panel = egui::TopBottomPanel::top(egui::Id::new((ctx.viewport_id(), "tabs"))).show(ctx, |ui| {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
                 if ui.add_sized([30.0, 30.0], egui::Button::new(egui::RichText::new("⚙").size(26.0)).frame(false))
                     .on_hover_text("Configuración").clicked() {
@@ -556,14 +587,10 @@ impl eframe::App for App {
                     else if tab.unread {label=label.color(egui::Color32::from_rgb(110,210,240));}
                     let response = ui.add(egui::Button::selectable(self.active == index, label)
                         .sense(egui::Sense::click_and_drag()));
-                    response.dnd_set_drag_payload(tab.id);
-                    if response.drag_started() { self.drag_tab = Some(tab.id); }
-                    if let Some(source) = response.dnd_release_payload::<u64>()
-                        && let Some(from) = self.tabs.iter().position(|tab| tab.id == *source) {
-                        reorder = Some((from,index));
-                    }
-                    let response = response.on_hover_text(format!("{}\n{}\nArrastrá para reordenar. Alt+Shift+←/→\n• salida sin leer · salida reciente ! atención",tab.spec.title,tab.spec.cwd.display()));
-                    if response.clicked() {
+                    self.tab_rects.push((tab.id, response.rect));
+                    if response.drag_started() && response.dragged_by(egui::PointerButton::Primary) { self.drag_tab = Some(tab.id); }
+                    let response = response.on_hover_text(format!("{}\n{}\nArrastrá para reordenar, juntar ventanas o separar pestañas. Alt+Shift+←/→\n• salida sin leer · salida reciente ! atención",tab.spec.title,tab.spec.cwd.display()));
+                    if response.clicked() && !self.dragging {
                         self.active = index;
                         self.focus_terminal = true;
                     }
@@ -588,6 +615,7 @@ impl eframe::App for App {
                         }
                         if ui.button("Mover a la izquierda").clicked() { reorder=Some((index,index.saturating_sub(1)));ui.close(); }
                         if ui.button("Mover a la derecha").clicked() { reorder=Some((index,(index+1).min(self.tabs.len()-1)));ui.close(); }
+                        if ui.button("Separar en otra ventana").clicked() { self.detach_tab = Some(tab.id); ui.close(); }
                         if ui.button("Cerrar").clicked() {
                             close = Some(tab.id);
                             ui.close();
@@ -606,14 +634,37 @@ impl eframe::App for App {
                     .button("+")
                     .on_hover_text("Nueva consola (Ctrl+Shift+T)")
                     .clicked();
+                if ui.button("Ventana +").on_hover_text("Abrir otra ventana de AstraTerm").clicked() { self.new_window = true; }
                 });
             });
         });
+        self.bar_rect = tab_panel.response.rect;
+        if let Some(index) = self.drop_index {
+            let rect = self.tab_rects.get(index).map(|(_, r)| *r);
+            let (x, top, bottom) = rect.map_or_else(
+                || {
+                    self.tab_rects.last().map_or(
+                        (
+                            110.0,
+                            self.bar_rect.top() + 3.0,
+                            self.bar_rect.bottom() - 3.0,
+                        ),
+                        |(_, r)| (r.right() + 3.0, r.top(), r.bottom()),
+                    )
+                },
+                |r| (r.left() - 3.0, r.top(), r.bottom()),
+            );
+            ctx.layer_painter(egui::LayerId::new(
+                egui::Order::Foreground,
+                egui::Id::new((ctx.viewport_id(), "tab_drop")),
+            ))
+            .line_segment(
+                [egui::pos2(x, top), egui::pos2(x, bottom)],
+                egui::Stroke::new(3.0_f32, egui::Color32::LIGHT_BLUE),
+            );
+        }
         if let Some((from, to)) = reorder {
             self.move_tab(from, to);
-        }
-        if ctx.input(|i| i.pointer.any_released()) {
-            self.drag_tab = None;
         }
         if let Some(conversation) = self.history.show(ctx) {
             self.resume_conversation(conversation, ctx);
@@ -633,7 +684,8 @@ impl eframe::App for App {
             )
             .show(ctx, |ui| {
                 let size = view::dimensions(ui, &self.settings);
-                ctx.data_mut(|data| data.insert_temp(egui::Id::new("terminal_grid_size"), size));
+                let grid_id = egui::Id::new((ctx.viewport_id(), "terminal_grid_size"));
+                ctx.data_mut(|data| data.insert_temp(grid_id, size));
                 // Wait for the actual first layout before starting the child.
                 // Otherwise a fast TUI can cache the provisional 80-column PTY.
                 if std::mem::take(&mut self.start_initial) {
@@ -659,7 +711,7 @@ impl eframe::App for App {
                             &self.settings,
                             self.closing.is_none()
                                 && self.rename.is_none()
-                                && self.settings_draft.is_none() && self.launcher.is_none(),
+                                && self.settings_draft.is_none() && self.launcher.is_none() && !self.dragging,
                             &mut tab.view,
                         )
                     });
@@ -719,7 +771,7 @@ impl eframe::App for App {
         }
         if let Some((id, mut title)) = self.rename.take() {
             let mut done = false;
-            egui::Modal::new(egui::Id::new("rename")).show(ctx, |ui| {
+            egui::Modal::new(egui::Id::new((ctx.viewport_id(), "rename"))).show(ctx, |ui| {
                 ui.heading("Renombrar pestaña");
                 let response = ui.text_edit_singleline(&mut title);
                 response.request_focus();
@@ -747,7 +799,7 @@ impl eframe::App for App {
                 &self.config_path,
                 &self.settings_error,
                 &self.notice,
-                self.store.as_ref().is_some_and(|store| store.blocked),
+                self.session_blocked || self.store.as_ref().is_some_and(|store| store.blocked),
             );
             match action {
                 Some(settings_ui::Action::ReplaceSession) => {
@@ -794,7 +846,10 @@ impl eframe::App for App {
                 None => self.settings_draft = Some(draft),
             }
         }
-        if replace_session {
+        if replace_session && self.managed {
+            self.replace_session_requested = true;
+        }
+        if replace_session && !self.managed {
             let snapshot = self.snapshot();
             match self.store.as_mut().unwrap().replace_unreadable(&snapshot) {
                 Ok(()) => {
@@ -905,6 +960,15 @@ mod tests {
         );
         let original = TabSpec::new(dir.path().into(), vec!["original-saved-program".into()]);
         let mut app = App {
+            managed: false,
+            session_blocked: false,
+            replace_session_requested: false,
+            new_window: false,
+            detach_tab: None,
+            bar_rect: egui::Rect::NOTHING,
+            tab_rects: Vec::new(),
+            drop_index: None,
+            dragging: false,
             start_initial: false,
             tabs: vec![Tab::dormant(1, original.clone())],
             active: 0,

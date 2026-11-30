@@ -16,7 +16,7 @@ pub fn show(
     blocked: bool,
 ) -> Option<Action> {
     let mut action = None;
-    egui::Modal::new(egui::Id::new("settings")).show(ctx, |ui| {
+    egui::Modal::new(egui::Id::new((ctx.viewport_id(), "settings"))).show(ctx, |ui| {
         ui.set_width(520.0);
         ui.heading("Configuración");
         ui.label(path.display().to_string());

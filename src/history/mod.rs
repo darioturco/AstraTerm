@@ -235,6 +235,7 @@ mod tests {
         store
             .save(&crate::session::Session {
                 version: 1,
+                windows: Vec::new(),
                 active: 0,
                 tabs: Vec::new(),
                 layout: crate::session::Layout {

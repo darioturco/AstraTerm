@@ -1,6 +1,6 @@
 [package]
 name = "astra-term"
-version = "0.4.3"
+version = "0.5.0"
 edition = "2024"
 description = "A native terminal for working with coding agents"
 
@@ -22,9 +22,10 @@ rusqlite = { version = "0.37", features = ["bundled"] }
 time = { version = "0.3", features = ["parsing", "formatting"] }
 rustybuzz = "0.20"
 ab_glyph = "0.2"
+getrandom = "0.4"
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_System_JobObjects", "Win32_System_Threading", "Win32_UI_Controls_Dialogs", "Win32_UI_WindowsAndMessaging"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_System_JobObjects", "Win32_System_Threading", "Win32_UI_Controls_Dialogs", "Win32_UI_WindowsAndMessaging", "Win32_UI_Input_KeyboardAndMouse"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

@@ -15,7 +15,7 @@ pub fn show(
     error: &str,
 ) -> Option<Action> {
     let mut action = None;
-    egui::Modal::new(egui::Id::new("launch")).show(ctx, |ui| {
+    egui::Modal::new(egui::Id::new((ctx.viewport_id(), "launch"))).show(ctx, |ui| {
         ui.set_width(520.0);
         ui.heading("Abrir en una pestaña");
         ui.horizontal(|ui| {

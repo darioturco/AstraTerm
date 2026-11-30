@@ -80,7 +80,7 @@ def window(pid):
         owner=w.DWORD();u.GetWindowThreadProcessId(hwnd,c.byref(owner))
         if owner.value==pid:
             title=c.create_unicode_buffer(256);u.GetWindowTextW(hwnd,title,256)
-            if title.value.startswith('AstraTerm'):found.append(hwnd)
+            if title.value.startswith('AstraTerm') and u.IsWindowVisible(hwnd):found.append(hwnd)
         return True
     u.EnumWindows(collect,0)
     return found[0] if found else None
