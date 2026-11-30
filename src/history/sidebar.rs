@@ -138,6 +138,7 @@ mod tests {
             opencode: dir.path().join("opencode"),
         };
         let mut history = History::with_roots(&ctx, roots);
+        history.open = true;
         history.snapshot.conversations.push(Conversation {
             agent: Agent::Claude,
             id: "visible-fixture".into(),

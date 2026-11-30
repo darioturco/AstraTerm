@@ -197,7 +197,6 @@ impl App {
         // An unreadable session is never replaced by automatic saving.
         let mut history = history::History::new(&cc.egui_ctx);
         if let Some(saved) = &restored {
-            history.open = saved.layout.history_open;
             history.width = f32::from(saved.layout.history_width);
         }
         let last_session = if explicit { None } else { restored };
@@ -268,6 +267,7 @@ impl App {
             self.tabs.push(tab);
             self.next_id += 1;
             self.active = self.tabs.len() - 1;
+            self.history.open = false;
         }
         self.focus_terminal = true;
         Ok(())
@@ -335,6 +335,7 @@ impl App {
             .push(Tab::start(self.next_id, spec, &self.settings, ctx));
         self.next_id += 1;
         self.active = self.tabs.len() - 1;
+        self.history.open = false;
         self.focus_terminal = true;
     }
     fn close(&mut self, what: Close, ctx: &egui::Context) {
@@ -532,7 +533,7 @@ impl eframe::App for App {
         let mut reorder = None;
         egui::TopBottomPanel::top("tabs").show(ctx, |ui| {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
-                if ui.add_sized([30.0, 30.0], egui::Button::new(egui::RichText::new("⚙").size(22.0)).frame(false))
+                if ui.add_sized([30.0, 30.0], egui::Button::new(egui::RichText::new("⚙").size(26.0)).frame(false))
                     .on_hover_text("Configuración").clicked() {
                     self.settings_draft = Some(self.settings.clone());
                     self.settings_error.clear();

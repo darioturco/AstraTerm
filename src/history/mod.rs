@@ -137,7 +137,7 @@ impl History {
             }
         });
         let mut history = Self {
-            open: true,
+            open: false,
             width: 300.0,
             focus_search: false,
             return_to_terminal: false,
@@ -210,6 +210,8 @@ mod tests {
             opencode: dir.path().join("opencode"),
         };
         let mut history = History::with_roots(&ctx, roots.clone());
+        assert!(!history.open);
+        history.open = true;
         history.width = 437.0;
         let frame = |ctx: &eframe::egui::Context, history: &mut History| {
             let _ = ctx.run(
@@ -245,6 +247,8 @@ mod tests {
         let next_ctx = eframe::egui::Context::default();
         crate::app::configure_style(&next_ctx);
         let mut next = History::with_roots(&next_ctx, roots);
+        assert!(!next.open);
+        next.open = true;
         next.width = f32::from(saved.layout.history_width);
         for _ in 0..30 {
             frame(&next_ctx, &mut next);
@@ -270,6 +274,7 @@ mod tests {
                 opencode: dir.path().join("opencode"),
             },
         );
+        history.open = true;
         history.snapshot.conversations = [Agent::Codex, Agent::Claude]
             .into_iter()
             .map(|agent| Conversation {

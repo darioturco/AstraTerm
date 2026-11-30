@@ -28,7 +28,7 @@ pub struct Layout {
 impl Default for Layout {
     fn default() -> Self {
         Self {
-            history_open: true,
+            history_open: false,
             history_width: 300,
         }
     }
