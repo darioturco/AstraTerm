@@ -1,2 +1,28 @@
-target/
+/target/
 __pycache__/
+*.py[cod]
+
+# Local profiles and runtime state (examples remain tracked).
+/config.toml
+/session.toml
+/session.lock
+/instance.json
+/instance.lock
+/profiles/
+
+# Credentials and local environment files.
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+credentials.json
+auth.json
+
+# Local reports and editor state.
+*.log
+/gitleaks*.json
+/.idea/
+/.vscode/
